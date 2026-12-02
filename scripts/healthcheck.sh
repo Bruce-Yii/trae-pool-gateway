@@ -74,7 +74,8 @@ fi
 # ---------- 4. 配置不变量 ----------
 head_ "配置"
 if command -v jq >/dev/null 2>&1 && [ -f config/config.json ]; then
-  ci="$(jq -r '.schedule.checkin_enabled // "null"' config/config.json)"
+  # jq 的 // 会把 false 当空值，这里必须显式判 null
+  ci="$(jq -r '.schedule.checkin_enabled | if . == null then "missing" else tostring end' config/config.json)"
   [ "$ci" = "false" ] && ok "签到关闭" || bad "签到是开启的（checkin_enabled=$ci），按策略必须关"
   api="$(jq -r '.api_key // ""' config/config.json)"
   if [ -z "$api" ]; then

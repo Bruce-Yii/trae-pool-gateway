@@ -15,7 +15,8 @@ command -v jq >/dev/null 2>&1 || { echo "需要 jq：apt install jq" >&2; exit 1
 echo "策略校验"
 
 # 1. 签到必须关
-ci="$(jq -r '.schedule.checkin_enabled // "null"' config/config.json)"
+# 注意：不能用 `.x // "null"` —— jq 的 // 把 false 也当空值，会把"已关闭"误判成 null
+ci="$(jq -r '.schedule.checkin_enabled | if . == null then "missing" else tostring end' config/config.json)"
 if [ "$ci" = "false" ]; then ok "签到关闭"; else bad "checkin_enabled=$ci，必须为 false（依据 issue #190：BLOCKED 集中在签到链路）"; fi
 
 # 2. 并发与熔断

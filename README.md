@@ -109,6 +109,7 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── healthcheck.sh            # 健康 + 号池纪律检查
 │   ├── pool-guard.sh             # 号池上限与策略不变量校验（CI 可跑）
 │   └── backup.sh                 # auths/data/config 打包，保留 14 份
+├── tests/smoke.sh                # 仓库自检：语法 + pool-guard 通过与失败路径
 └── UPSTREAM.md                   # 上游版本钉扎与替换方案
 ```
 
