@@ -79,6 +79,80 @@ PANEL_PATCH = """
     });
     obs.observe(el, { childList: true, characterData: true, subtree: true });
   });
+
+  // 文案：数据已换成元，标签也要跟着改（否则「积分合计 ¥394/¥400」自相矛盾）
+  var TEXT_MAP = [
+    ['积分构成', '额度构成'],
+    ['积分合计', '额度合计'],
+    ['积分到期提醒', '额度到期提醒'],
+    ['全部刷新积分', '全部刷新额度'],
+    ['该日到期」= 那天真正作废的积分', '该日到期」= 那天真正作废的额度'],
+    ['周期刷新积分', '周期刷新额度'],
+    ['按积分比例加成', '按额度比例加成'],
+    ['窗口内到期的积分优先消耗', '窗口内到期的额度优先消耗'],
+    ['积分到期分布', '额度到期分布'],
+    ['积分≈', '额度≈'],
+    ['估算积分', '估算费用(元)'],
+    ['剩余积分', '剩余额度'],
+    ['每月登录积分', '每月登录额度'],
+    ['积分', '额度']
+  ];
+  function fixLabels(root) {
+    var w = document.createTreeWalker(root || document.body, NodeFilter.SHOW_TEXT);
+    var n;
+    while ((n = w.nextNode())) {
+      var t = n.nodeValue;
+      if (!t || t.indexOf('积分') < 0) continue;
+      var changed = t;
+      for (var i = 0; i < TEXT_MAP.length; i++) {
+        if (changed.indexOf(TEXT_MAP[i][0]) >= 0) {
+          changed = changed.split(TEXT_MAP[i][0]).join(TEXT_MAP[i][1]);
+        }
+      }
+      if (changed !== t) n.nodeValue = changed;
+    }
+  }
+  // 额度构成页：面额/剩余/已用 三列是原始积分，要换算
+  function fixPackageCells() {
+    var view = document.getElementById('view-packages');
+    if (!view || view.hidden) return;
+    var tables = view.querySelectorAll('table');
+    for (var ti = 0; ti < tables.length; ti++) {
+      var tb = tables[ti];
+      // 找表头里「面额」「剩余」「已用」的列序
+      var headRow = tb.querySelector('tr');
+      if (!headRow) continue;
+      var ths = headRow.querySelectorAll('th');
+      var cols = [];
+      for (var i = 0; i < ths.length; i++) {
+        var h = ths[i].textContent.trim();
+        if (h === '面额' || h === '剩余' || h === '已用') cols.push(i);
+      }
+      if (!cols.length) continue;
+      var rows = tb.querySelectorAll('tr');
+      for (var r = 1; r < rows.length; r++) {
+        var tds = rows[r].children;
+        for (var c = 0; c < cols.length; c++) {
+          var td = tds[cols[c]];
+          if (!td) continue;
+          var txt = (td.textContent || '').trim();
+          if (!txt || txt.indexOf('\u00a5') >= 0 || !/^\d+$/.test(txt)) continue;
+          td.textContent = '\u00a5' + yuan(txt);
+        }
+      }
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    fixLabels(document.body);
+    // 面板是动态渲染的，切视图后要再扫一次
+    var mo = new MutationObserver(function () {
+      fixLabels(document.body);
+      fixPackageCells();
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    fixPackageCells();
+  });
 })();
 """ % CREDIT_TO_YUAN
 
