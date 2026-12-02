@@ -188,7 +188,6 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── 06-enterprise-accounts.md # 企业版：凭证、批量登录、企业网关与缓存
 │   ├── 07-local-operation.md     # 本机运行：端点、启停、自检、端口变量
 │   ├── 08-thinking-effort.md     # 思考强度：客户端可调、反代不可调的原因
-│   ├── 09-publish-checklist.md   # 共享/公开前的凭证审计与边界
 │   ├── 10-clients.md             # 客户端接入（OpenAI/Anthropic/Codex/Cherry/DSH）
 │   ├── 11-troubleshooting.md     # 排障手册（按报错码与现象索引）
 │   └── decisions/README.md       # 决策记录索引
