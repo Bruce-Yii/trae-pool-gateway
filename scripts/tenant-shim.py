@@ -31,6 +31,47 @@ PASS_HEADERS = {"authorization", "x-api-key", "content-type", "accept", "user-ag
                 "anthropic-version", "anthropic-beta", "openai-beta"}
 CHUNK = 64 * 1024
 
+# 积分 → 元 换算（企业版：每席位 500 积分 = 40 元）
+CREDIT_TO_YUAN = 0.08
+
+# 注入到面板 app.js 末尾的补丁：把额度列与合计卡从积分改成元。
+# 用「包一层原函数」的方式，不改上游代码本身；上游函数改名则补丁自动失效（回退显示积分）。
+PANEL_PATCH = """
+/* ---- trae-pool-gateway: 积分 → 元 ---- */
+(function () {
+  var RATE = %s;
+  function yuan(v) {
+    var n = Number(v || 0) * RATE;
+    return n >= 100 ? n.toFixed(0) : (n >= 1 ? n.toFixed(2) : n.toFixed(3));
+  }
+  // 额度列：把「472/500」渲染成「¥37.76/¥40.00」
+  if (typeof credCell === 'function') {
+    var _credCell = credCell;
+    credCell = function (a) {
+      a = a || {};
+      if (a.realm === 'intl' || a.credit_unit === 'usd') return _credCell(a);
+      var cur = Number(a.credits || 0);
+      var tot = Number(a.credits_total || 0);
+      return '<div class="n">\u00a5' + yuan(cur) +
+        (tot > 0 ? '<span class="tot">/\u00a5' + yuan(tot) + '</span>' : '') + '</div>';
+    };
+  }
+  // 合计卡：把「4720/5000」渲染成「¥377.6/¥400」
+  document.addEventListener('DOMContentLoaded', function () {
+    var el = document.getElementById('sCredits');
+    if (!el) return;
+    var obs = new MutationObserver(function () {
+      var txt = el.textContent || '';
+      if (txt.indexOf('\u00a5') === 0 || txt === '-' || !txt) return;
+      var parts = txt.split('/');
+      el.textContent = '\u00a5' + yuan(parts[0]) +
+        (parts[1] ? '/\u00a5' + yuan(parts[1]) : '');
+    });
+    obs.observe(el, { childList: true, characterData: true, subtree: true });
+  });
+})();
+""" % CREDIT_TO_YUAN
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -126,10 +167,41 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(msg)
 
+    # ---------- 面板 app.js 改写（积分 → 元）----------
+    def _serve_panel_js(self):
+        try:
+            conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=30)
+            conn.request("GET", self.path)
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+            if resp.status != 200:
+                self.send_response(resp.status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            text = body.decode("utf-8", "ignore")
+            patched = text + "\n" + PANEL_PATCH
+            out = patched.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(out)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(out)
+        except Exception as exc:
+            sys.stderr.write(f"[tenant-shim] panel patch failed: {exc}\n")
+            self._relay("GET")
+
     def do_GET(self):
         p = urlparse(self.path).path.rstrip("/")
         if p in ("/cost", "/cost/api"):
             self._serve_cost()
+            return
+        # 只改写面板的 app.js，其余原样转发
+        if p == "/panel/app.js":
+            self._serve_panel_js()
             return
         self._relay("GET")
 
@@ -139,6 +211,7 @@ def main():
     print(f"[tenant-shim] http://{LISTEN_HOST}:{LISTEN_PORT}  ->  gateway {UPSTREAM_HOST}:{UPSTREAM_PORT}", flush=True)
     print(f"[tenant-shim]   /v1/*   API（自动补 session_id）", flush=True)
     print(f"[tenant-shim]   /cost   成本看板", flush=True)
+    print(f"[tenant-shim]   /panel/ 上游面板（积分已改显示为元）", flush=True)
     srv.serve_forever()
 
 
