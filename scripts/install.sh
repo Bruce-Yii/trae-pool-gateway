@@ -13,6 +13,11 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 UPSTREAM_REPO="misakano7545/traework2api-panel"
 
+# 可测试性：场景测试会重定向这些路径，生产环境用默认值
+UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
+HEALTH_WAIT="${HEALTH_WAIT_SECONDS:-30}"
+
 # ---------- 依赖 ----------
 for c in curl jq openssl tar sha256sum; do
   command -v "$c" >/dev/null 2>&1 || die "缺少 $c"
@@ -98,9 +103,11 @@ RUN_GROUP="$(id -gn "$RUN_USER" 2>/dev/null || id -gn)"
 # 判定能否装系统服务：有 systemd + 有 root 或免密 sudo
 SUDO=""
 CAN_SYSTEMD=0
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+if command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_MARKER" ]; then
   if [ "$(id -u)" -eq 0 ]; then
     CAN_SYSTEMD=1
+  elif [ "$UNIT_DIR" != "/etc/systemd/system" ]; then
+    CAN_SYSTEMD=1   # 场景测试重定向了 unit 目录，无需 root
   elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
     CAN_SYSTEMD=1; SUDO="sudo"
   else
@@ -116,7 +123,7 @@ if [ "$CAN_SYSTEMD" -eq 1 ]; then
       -e "s#__USER__#${RUN_USER}#g" \
       -e "s#__GROUP__#${RUN_GROUP}#g" \
       deploy/trae-pool-gateway.service \
-    | $SUDO tee /etc/systemd/system/trae-pool-gateway.service >/dev/null
+    | $SUDO tee "$UNIT_DIR/trae-pool-gateway.service" >/dev/null
   $SUDO chown -R "$RUN_USER:$RUN_GROUP" auths data config backups app 2>/dev/null || true
   $SUDO systemctl daemon-reload
   $SUDO systemctl enable --now trae-pool-gateway
@@ -137,15 +144,15 @@ say "已启动：$STARTED_BY"
 
 # ---------- 等就绪 ----------
 say "等待 /healthz"
-for i in $(seq 1 30); do
+for i in $(seq 1 "$HEALTH_WAIT"); do
   if curl -fsS --max-time 2 http://127.0.0.1:7864/healthz >/dev/null 2>&1; then
     say "服务已就绪"
     break
   fi
-  [ "$i" -eq 30 ] && {
+  [ "$i" -eq "$HEALTH_WAIT" ] && {
     if [ "$STARTED_BY" = "systemd" ]; then journalctl -u trae-pool-gateway -n 40 --no-pager
     else tail -40 data/tw2api.log; fi
-    die "30 秒内 /healthz 未就绪"
+    die "${HEALTH_WAIT} 秒内 /healthz 未就绪"
   }
   sleep 1
 done

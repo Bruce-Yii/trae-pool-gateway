@@ -20,6 +20,7 @@
 8. **复用纪律是硬检查，不是口号**：`scripts/reuse-guard.sh` **十条规则** + `upstream.lock` 自校验，在 `install.sh`、pre-push、CI 三处阻断。**不允许为了让检查通过而改守卫本身**；确实要放宽某条，必须同时改 `docs/04-risk.md` 并说明为什么那不是偷懒。
 9. **任何"观测类"功能先问上游**：要加用量看板、告警、账号健康度之前，先确认上游面板/接口是否已有；有就指路，不实现。
 10. **改了守卫或策略必须重建锁**：`scripts/reuse-guard.sh` 或 `config/policy.jq` 任何改动后，跑 `./scripts/upstream-sync.sh --write` 生成新的 `upstream.lock` 并一起提交。锁的意义是让"悄悄放宽规则"这件事必须在 diff 里显形。
+11. **改 install/healthcheck 必须跑场景矩阵**：`bash tests/scenarios.sh`。只跑"顺利安装"一条路径等于没测——第一版就是这么把 8 个 bug 留给用户的。
 
 ## 本项目的坑
 

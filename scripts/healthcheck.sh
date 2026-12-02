@@ -10,6 +10,7 @@
 #
 # 退出码：0 正常 / 1 有问题
 set -uo pipefail
+SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
 cd "$(dirname "$0")/.." || exit 2
 
 FAIL=0
@@ -26,7 +27,7 @@ else
 fi
 
 ALIVE=0
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+if command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_MARKER" ]; then
   state="$(systemctl is-active trae-pool-gateway 2>/dev/null || true)"
   if [ "$state" = "active" ]; then
     ok "systemd active"
