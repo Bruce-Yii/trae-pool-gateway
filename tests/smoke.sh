@@ -31,7 +31,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 [ -f "$FIXTURE" ] || { bad "缺少 $FIXTURE"; exit 1; }
 
-if jq --arg api_key 'test-key-0123456789abcdef0123456789' -f config/policy.jq "$FIXTURE" > /tmp/_cfg.json 2>/tmp/_cfg.err; then
+if jq --arg api_key 'test-key-0123456789abcdef0123456789' --arg port 7864 -f config/policy.jq "$FIXTURE" > /tmp/_cfg.json 2>/tmp/_cfg.err; then
   pass "补丁可应用"
   [ "$(jq -r '.schedule.checkin_enabled' /tmp/_cfg.json)" = "false" ] && pass "签到被关掉" || bad "签到未关"
   [ "$(jq -r '.pool.max_in_flight' /tmp/_cfg.json)" = "2" ] && pass "并发压到 2" || bad "并发未压到 2"
@@ -45,7 +45,7 @@ fi
 echo
 echo "── 3. schema 漂移必须报错"
 jq 'del(.pool.max_in_flight)' "$FIXTURE" > /tmp/_broken.json
-if jq --arg api_key k -f config/policy.jq /tmp/_broken.json >/dev/null 2>&1; then
+if jq --arg api_key k --arg port 7864 -f config/policy.jq /tmp/_broken.json >/dev/null 2>&1; then
   bad "缺字段时应报错，实际通过了（说明补丁在悄悄加死配置）"
 else
   pass "缺字段 → 报错"
