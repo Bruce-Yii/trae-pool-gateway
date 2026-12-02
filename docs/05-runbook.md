@@ -35,11 +35,11 @@ cron 建议：
 
 ```bash
 # 1. 先停，不要继续压
-docker compose stop
+sudo systemctl stop trae-pool-gateway
 
 # 2. 看有多少号被点名
 ./scripts/healthcheck.sh        # 403 计数
-docker logs --tail 500 trae-pool-gateway 2>&1 | grep -E '403|4015|4019|BLOCKED'
+sudo journalctl -u trae-pool-gateway -n 500 --no-pager | grep -E '403|4015|4019|BLOCKED'
 
 # 3. 备份现场
 ./scripts/backup.sh
@@ -49,7 +49,7 @@ docker logs --tail 500 trae-pool-gateway 2>&1 | grep -E '403|4015|4019|BLOCKED'
 #    - 不能登录的号 → 直接摘掉，换库存
 
 # 5. 24h 后只恢复 2~3 个号，观察一天，再决定是否恢复全部
-docker compose start
+sudo systemctl start trae-pool-gateway
 ```
 
 **不要**：换号重试、加大并发、开代理、批量重新登录。任何"反制"动作都会让平台从"标记"升级到"处置"。
@@ -61,7 +61,7 @@ docker compose start
 ```bash
 # 降并发（改 config/config.json 后重启，或面板改）
 jq '.pool.max_in_flight = 1' config/config.json > /tmp/c.json && mv /tmp/c.json config/config.json
-docker compose restart
+sudo systemctl restart trae-pool-gateway
 
 # 换到冷门/低倍率模型，避开高峰模型
 # 面板 → 模型 → 把高频模型从候选里临时关掉
@@ -83,13 +83,13 @@ mkdir -p auths/_dead && mv auths/<account>.json auths/_dead/
 ## P4 容器挂了
 
 ```bash
-docker compose ps
-docker compose logs --tail=100
-docker compose up -d
+systemctl status trae-pool-gateway --no-pager
+sudo journalctl -u trae-pool-gateway -n 100 --no-pager
+sudo systemctl start trae-pool-gateway
 
 # 还是起不来 → 回滚上一个镜像版本
 # 改 .env 的 TW2API_TAG 为旧版本号
-docker compose pull && docker compose up -d
+# 改 .env 的 TW2API_VERSION 后重装\n./scripts/install.sh
 ```
 
 `auths/` 在宿主机上，容器怎么重建都不会丢凭证。
@@ -101,7 +101,7 @@ docker compose pull && docker compose up -d
 NEW=$(openssl rand -hex 24)
 jq --arg k "$NEW" '.api_key = $k' config/config.json > /tmp/c.json && mv /tmp/c.json config/config.json
 chmod 600 config/config.json
-docker compose restart
+sudo systemctl restart trae-pool-gateway
 # 2. 把新 Key 发给成员，旧的立即作废
 ```
 
@@ -109,13 +109,13 @@ docker compose restart
 
 ```bash
 # 从备份还原（先停服务）
-docker compose stop
+sudo systemctl stop trae-pool-gateway
 mkdir -p /tmp/restore && tar xzf backups/trae-pool-<时间戳>.tar.gz -C /tmp/restore
 # 核对 /tmp/restore/auths 的号数、config/config.json 的 api_key
 cp -a /tmp/restore/auths/. auths/
 cp /tmp/restore/config/config.json config/config.json
 chmod 700 auths && chmod 600 config/config.json
-docker compose start
+sudo systemctl start trae-pool-gateway
 ./scripts/healthcheck.sh
 ```
 
@@ -126,7 +126,7 @@ docker compose start
 # 2. 备份
 ./scripts/backup.sh
 # 3. 改 .env 的 TW2API_TAG 到具体版本
-docker compose pull && docker compose up -d
+# 改 .env 的 TW2API_VERSION 后重装\n./scripts/install.sh
 # 4. 验收
 ./scripts/healthcheck.sh && ./scripts/pool-guard.sh
 ```
@@ -145,7 +145,7 @@ docker compose pull && docker compose up -d
 
 ```bash
 ./scripts/backup.sh          # 留最后一份现场
-docker compose down          # 停服
+sudo systemctl disable --now trae-pool-gateway   # 停服并取消开机自启
 # 通知使用者切换到商业 API（提前准备，别等挂了才说）
 ```
 

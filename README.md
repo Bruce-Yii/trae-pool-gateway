@@ -65,7 +65,7 @@
 具体纪律三条：
 
 1. **不复制 schema**。配置 = `上游 config.example.json` + `config/policy.jq` 补丁，由 `install.sh` 现场生成。上游加字段会自动带过来；上游删/改字段，补丁会**报错**而不是悄悄写进一个死配置。
-2. **不复制 compose**。只保留三处有意差异（GHCR 镜像、绑回环、容器名+日志），`scripts/upstream-sync.sh` 会打出和上游的完整 diff。
+2. **不引入第二套部署**。只用上游 release 二进制 + systemd；`scripts/upstream-sync.sh` 会核对版本与二进制哈希。
 3. **升级先跑契约检查**。`upstream-sync.sh` → 改 `.env` 的 tag → `install.sh`。字段不在了会直接失败。
 
 上游版本钉在 `.env` 的 `TW2API_TAG`，不用 `latest`。
@@ -78,7 +78,7 @@
 |---|---|---|
 | 1 | 无配置副本 | 抄上游 schema |
 | 2 | 无协议端点 | 自己实现 Trae 调用 |
-| 3 | compose 不 build / 不暴露 | 本地重编译、面板挂公网 |
+| 3 | 只允许 systemd 部署 | 引入第二套编排、面板挂公网 |
 | 4 | 不解析上游日志/用量 | 重写上游面板的可观测能力 |
 | 5 | 版本钉扎 | 用 `latest` 假钉扎 |
 | 6 | 凭证不入库 | `auths/` `data/` 进 git |
@@ -130,7 +130,7 @@ git push --no-verify                # 紧急时跳过（不建议）
 
 ## 快速开始
 
-前提：一台能 24h 开着的 Linux 小主机（Debian/Ubuntu），装了 Docker，家里宽带。
+前提：一台能 24h 开着的 Linux 小主机（Debian/Ubuntu），家里宽带。**不需要 Docker。**
 
 ```bash
 # 1. 起服务（自动生成 api_key、建目录、拉镜像、等 /healthz）
@@ -173,10 +173,10 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 
 ```
 ├── config/policy.jq              # 策略补丁：在上游 config.example.json 之上加规则
-├── docker-compose.yml            # 上游镜像 + 只绑 127.0.0.1（与上游差异仅 3 处）
+├── deploy/trae-pool-gateway.service  # systemd 单元（非 root、ProtectSystem=strict）
 ├── docs/
 │   ├── 01-architecture.md        # 选型理由与数据流
-│   ├── 02-deploy.md              # 从裸机到可用（通用步骤）
+│   ├── 02-deploy.md              # 从裸机到可用（二进制 + systemd，已实测）
 │   ├── 02a-deploy-server.md      # 云服务器场景：安全组、异地备份、机房 IP 风险
 │   ├── 02b-deploy-laptop.md      # 笔记本场景：不休眠、网络漂移、何时不该用
 │   ├── 03-accounts.md            # 账号上架 / 轮换 / 库存纪律
@@ -188,7 +188,7 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── harden.sh                 # 防火墙（先放行 SSH，再启用）
 │   ├── healthcheck.sh            # 健康 + 号池纪律检查
 │   ├── pool-guard.sh             # 号池上限与策略不变量校验（CI 可跑）
-│   ├── upstream-sync.sh          # 上游契约检查：字段是否还在、compose 差在哪
+│   ├── upstream-sync.sh          # 上游契约检查 + upstream.lock 重建/校验
 │   ├── reuse-guard.sh            # 复用守卫：六条硬规则，违反即失败
 │   └── backup.sh                 # auths/data/config 打包，保留 14 份
 ├── tests/smoke.sh                # 仓库自检：语法 + pool-guard 通过与失败路径
@@ -202,4 +202,4 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 ## 状态
 
 - 2026-12-02：方案定稿、仓库初始化。**尚未在真机上跑过首轮验证**，`docs/02-deploy.md` 末尾有验收清单。
-- 上游依赖：`ghcr.io/misakano7545/traework2api-panel`，钉扎方式见 `UPSTREAM.md`。
+- 上游依赖：`misakano7545/traework2api-panel` 的 Release 二进制（v2026.11.25.1753，sha256 钉在 `upstream.lock`），详见 `UPSTREAM.md`。

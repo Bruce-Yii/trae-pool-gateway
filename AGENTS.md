@@ -15,7 +15,7 @@
 3. **号池上限不能调高**：`scripts/pool-guard.sh` 里的 10/12 是策略，不是默认值。真要改，先改 `docs/04-risk.md` 的论证。
 4. **签到保持关闭**：除非有新的实测证据推翻 issue #190 的结论，否则 `schedule.checkin_enabled` 必须是 `false`。
 5. **策略用脚本校验，不靠记性**：改配置后跑 `./scripts/pool-guard.sh`。
-6. **不 fork 上游**：不往仓库里放 `config.json` 副本、不复刻上游 compose。策略一律写进 `config/policy.jq`；上游字段改名时要让 install **报错**，不许悄悄兼容。升级先跑 `./scripts/upstream-sync.sh`。
+6. **不 fork 上游**：不往仓库里放 `config.json` 副本、不复刻上游部署配置。策略一律写进 `config/policy.jq`；上游字段改名时要让 install **报错**，不许悄悄兼容。升级先跑 `./scripts/upstream-sync.sh`。
 7. **不重写上游已有的能力**：账号状态、积分、模型列表、用量、请求日志都在上游面板里，别再写一遍解析逻辑（`healthcheck.sh` 只查服务/池子/策略三件事）。
 8. **复用纪律是硬检查，不是口号**：`scripts/reuse-guard.sh` **十条规则** + `upstream.lock` 自校验，在 `install.sh`、pre-push、CI 三处阻断。**不允许为了让检查通过而改守卫本身**；确实要放宽某条，必须同时改 `docs/04-risk.md` 并说明为什么那不是偷懒。
 9. **任何"观测类"功能先问上游**：要加用量看板、告警、账号健康度之前，先确认上游面板/接口是否已有；有就指路，不实现。
@@ -25,9 +25,9 @@
 
 - **克隆后第一件事**：`./scripts/install-hooks.sh`。pre-push 钩子会在每次推送前跑 `reuse-guard` + `smoke`，不过就拒绝推送。没装钩子 = 只剩 CI 一道闸。
 - 私有仓库的分支保护要 GitHub Pro（免费版 API 返回 403），所以别指望"合并被 CI 卡住"，本地钩子才是主力。
-- 上游镜像默认不带 `api_key`，空值 = 不鉴权；`install.sh` 会生成，别手工留空。
-- `config.json` 必须挂在容器的读写路径上（面板要改它），挂成 `:ro` 会导致面板保存失败。
-- `tailscale serve` 不同版本参数不同（`--bg 7864` vs `--bg http://127.0.0.1:7864`），脚本里做了探测。
+- 上游二进制默认 `api_key` 为空 = 不鉴权；`install.sh` 会生成，别手工留空。
+- 面板会改 `config/config.json`，所以 `config/` 必须可写（systemd 单元里已放行）；只读会导致面板保存失败。
+- 面板地址是 `/panel/`，根路径 404（上游行为，实测）。`tailscale serve` 不同版本参数不同（`--bg 7864` vs `--bg http://127.0.0.1:7864`），脚本里做了探测。
 - Trae 授权页只认 IDE 自己的 `127.0.0.1` 回调，远程上架账号必须用上游的粘贴回调方式，不要试图改成 tailnet 域名（上游 README 明确实测过不行）。
 
 ## 文档口径

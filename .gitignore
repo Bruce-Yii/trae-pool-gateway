@@ -1,5 +1,6 @@
 # 凭证与运行态：任何情况下不进 git
 auths/
+app/
 data/
 config/config.json
 .env

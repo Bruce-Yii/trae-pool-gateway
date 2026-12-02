@@ -93,7 +93,7 @@ else
 fi
 
 hdr "6. 凭证与运行态不得入库"
-if tracked="$(git ls-files 2>/dev/null | grep -E '^(auths|data|backups)/' || true)"; [ -n "$tracked" ]; then
+if tracked="$(git ls-files 2>/dev/null | grep -E '^(auths|data|backups|app)/' || true)"; [ -n "$tracked" ]; then
   bad "凭证/运行态被 git 跟踪："
   printf '%s\n' "$tracked" | sed 's/^/      /'
 else

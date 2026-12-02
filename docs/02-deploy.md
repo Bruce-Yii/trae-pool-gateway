@@ -1,6 +1,6 @@
 # 02 部署
 
-目标：一台裸机 → 几个人能用的 HTTPS 端点。全程约 30 分钟。
+目标：一台裸机 → 几个人能用的 HTTPS 端点。全程约 15 分钟。
 
 ## 先选场景
 
@@ -8,51 +8,59 @@
 |---|---|---|---|---|---|---|
 | **家宽小主机**（默认推荐） | 本篇 | N100 / NAS / 旧电脑 | 是 | 真住宅 | 5~10 元/月 | 大多数情况 |
 | **云服务器** | [`02a-deploy-server.md`](02a-deploy-server.md) | 轻量云 2C2G | 是 | 机房网段 | 70~110 元/月 | 家里没条件、不能断 |
-| **笔记本** | [`02b-deploy-laptop.md`](02b-deploy-laptop.md) | 现有笔记本 | 否（临时） | 随网络漂移 | 0 | 验证、外出 |
+| **笔记本** | [`02b-deploy-laptop.md`](02b-deploy-laptop.md) | 现有笔记本 / WSL | 否（临时） | 随网络漂移 | 0 | 验证、外出 |
 
-**三者的通用步骤完全相同**（本篇第 1~7 节：装依赖 → `install.sh` → 组网 → 加号 → 客户端 → 验收）。差异只在"机器怎么准备"和"网络怎么走"，见各自文档。
+**三者的通用步骤完全相同**，差异只在"机器怎么准备"和"网络怎么走"。
 
-> 一句话原则：**常开的机器要固定在家里，随身设备只当客户端。** 让笔记本当节点、人到处跑，是风控上最差的形态。
+## 部署形态（已实测）
 
----
+不再用容器。原因很直接：上游的 GHCR 包**匿名拉不到**（`manifest unknown`，三个 tag 都试过），
+而 GitHub Release 提供了带 `checksums.txt` 的 Linux 二进制。所以部署 = 官方二进制 + systemd。
+
+```
+/opt/trae-pool-gateway/
+├── app/tw2api            # 上游 release 二进制（sha256 校验过）
+├── config/config.json    # 上游 example + policy 补丁
+├── auths/                # 号池凭证
+├── data/                 # 运行态 + 日志
+└── backups/
+```
+
+安装脚本做的事：按架构下载 release → 用 `upstream.lock` 里的哈希校验 → 解包 → 生成配置 →
+过两道硬闸（复用纪律 + 策略）→ 装 systemd → 等 `/healthz`。
 
 ## 0. 前提
 
-- 一台能 24h 开着的 Linux（Debian 12 / Ubuntu 22.04+），x86 或 arm 都行
-- 家里宽带（动态 IP 完全可以，Tailscale 不需要公网 IP）
-- Docker + Docker Compose v2
-- 一个 Tailscale 账号（免费版最多 3 用户 / 100 设备，够用）
+- 一台能 24h 开着的 Linux（Debian 12 / Ubuntu 22.04+），amd64 或 arm64
+- 家里宽带（动态 IP 可以，Tailscale 不需要公网 IP）
+- `curl jq openssl tar sha256sum`（脚本会检查）
+- systemd（没有的话会降级成 nohup，仅用于验证）
+- 一个 Tailscale 账号（免费版够用）
+
+**不需要 Docker。**
 
 ## 1. 基础环境
 
 ```bash
-# Docker
-curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker "$USER"   # 重新登录生效
+sudo apt update && sudo apt install -y curl jq openssl tar coreutils ufw
 
 # Tailscale
 curl -fsSL https://tailscale.com/install.sh | sudo sh
 sudo tailscale up
-
-# 工具
-sudo apt install -y jq curl openssl ufw
 ```
 
-验证：`docker compose version`、`tailscale status`、`jq --version` 都有输出。
-
-## 2. 取仓库并初始化
+## 2. 取仓库并安装
 
 ```bash
-git clone <这个仓库的地址> trae-pool-gateway
+git clone <仓库地址> trae-pool-gateway
 cd trae-pool-gateway
-chmod +x scripts/*.sh
+chmod +x scripts/*.sh scripts/hooks/* tests/*.sh
+./scripts/install-hooks.sh          # 装 pre-push 钩子（强烈建议）
 
-./scripts/install.sh
+sudo ./scripts/install.sh
 ```
 
-`install.sh` 会：生成 `config/config.json`（随机 48 位 `api_key`）→ 建 `auths/ data/ backups/` 并设 700 → 跑策略校验 → 拉镜像 → 起容器 → 等 `/healthz` → 打印 Key 和下一步。
-
-> 如果报 `config/config.json 已存在`，说明之前跑过；要重来加 `--force`（会让旧 Key 失效，客户端要重配）。
+必须带 `sudo`：要写 `/etc/systemd/system/`。没有 sudo 权限时会降级成 nohup 并明确警告。
 
 ## 3. 组网暴露
 
@@ -60,9 +68,9 @@ chmod +x scripts/*.sh
 sudo ./scripts/expose-tailnet.sh
 ```
 
-输出 `https://<主机名>.ts.net/`，这是**只在 tailnet 内可达**的地址。脚本会先检查 7864 有没有绑到公网，绑了会直接拒绝执行。
+输出 `https://<主机名>.ts.net/`，只在 tailnet 内可达。脚本会先检查 7864 有没有绑到公网。
 
-> 千万别跑 `tailscale funnel` —— 那是把服务推到公网，和本项目的前提冲突。
+> 不要执行 `tailscale funnel`——那会暴露到公网。
 
 ## 4. 防火墙
 
@@ -72,58 +80,60 @@ sudo ./scripts/harden.sh
 
 顺序是「放行 SSH → 放行 tailscale0 → 默认拒绝入站 → 启用」，不会把自己锁在外面。
 
-云服务器如果有安全组，同步把入站规则收成只留 SSH。
+## 5. 加账号
 
-## 5. 加第一个号
+**一个一个来，间隔几分钟。** 面板地址是 **`/panel/`**（根路径是 404，已实测）：
 
-**不要批量。** 一个一个来，中间隔开几分钟。
+```
+http://127.0.0.1:7864/panel/
+```
 
-方式 A（推荐，最稳）：**客户端扫描**
-1. 在这台主机上装官方 Trae CN 客户端（或用已有的 Windows 机器，见方式 B）
-2. 用其中一个号登录客户端
-3. 面板 → 添加账号 → 扫描本地凭证
+方式 A（有图形界面）：本机装 Trae CN 客户端登录 → 面板扫描本地凭证。
+方式 B（服务器/无 GUI）：面板 → 添加账号 → 生成登录链接 → 自己电脑浏览器登录 →
+复制地址栏 `http://127.0.0.1:<port>/authorize?auth_code=...` → 粘贴回面板。
 
-方式 B（没有图形界面时）：**OAuth 粘贴回调**
-1. 面板 → 添加账号 → 选国内版 → 生成登录链接
-2. 在**你自己的电脑浏览器**里打开链接，用那个号的邮箱密码登录
-3. 登录成功后地址栏会跳到 `http://127.0.0.1:<port>/authorize?auth_code=...`（浏览器会报打不开，正常）
-4. 把**完整地址**复制，粘贴回面板
-5. 面板显示「已登录」
-
-> 为什么不能直接改回调地址：Trae 授权页只认它自己 IDE 的那条 `127.0.0.1` 回调，换成 tailnet 域名/别的端口会被拒——这是上游 README 实测过的结论。
+> Trae 授权页只认 IDE 自己的 `127.0.0.1` 回调，不要把回调改成 tailnet 域名。
 
 ## 6. 客户端配置
 
-任选一个支持 OpenAI 兼容协议的工具（Cherry Studio / Chatbox / Cline / Claude Code）：
-
 ```
 Base URL : https://<主机名>.ts.net/v1
-API Key  : install.sh 打印的那个
-Model    : 先填 glm-5.2（模板里的 default_model），再接模型列表
+API Key  : install.sh 打印的那个（或 config/config.json 的 api_key）
+Model    : 先填 glm-5.2，再接模型列表
 ```
-
-先跑一句 hello，确认返回正常、面板里积分有扣减。
 
 ## 7. 验收清单
 
-全部打勾才算部署完成：
+- [ ] `sudo systemctl status trae-pool-gateway` 是 active
+- [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/healthz` = 200
+- [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/panel/` = 200
+- [ ] 不带 Key 调 `/v1/chat/completions` = 401
+- [ ] `ss -ltn | awk 'NR>1{print $4}' | grep 7864` 只有 `127.0.0.1:7864`
+- [ ] `./scripts/healthcheck.sh` 全绿（池子空时是警告，不是错误）
+- [ ] `./scripts/reuse-guard.sh` 全绿
+- [ ] 从另一台装了 tailscale 的机器能打开 panel；没装的打不开
+- [ ] `crontab -e` 加了每日备份
 
-- [ ] `./scripts/healthcheck.sh` 全绿
-- [ ] `./scripts/pool-guard.sh` 全绿
-- [ ] `ss -ltn | grep 7864` 显示 `127.0.0.1:7864`（**不是** `0.0.0.0`）
-- [ ] 从**另一台**装了 tailscale 的机器能打开 `https://<主机名>.ts.net/`
-- [ ] 从**没装** tailscale 的设备访问同一地址不通
-- [ ] 客户端能正常对话，面板用量有增长
-- [ ] `crontab -e` 加了每日备份：`0 4 * * * /path/to/scripts/backup.sh`
-- [ ] 关掉一个号（面板里禁用），请求能自动落到另一个号上
+## 8. 实测记录（2026-12-02，WSL Ubuntu 24.04）
 
-## 8. 常见部署失败
+```
+install_exit       = 0
+/healthz           = 200
+/panel/            = 200
+/v1 无 Key         = 401
+/v1 有 Key 空模型  = 400（参数校验）
+监听               = 127.0.0.1:7864（仅回环）
+healthcheck_exit   = 0
+reuse-guard        = PASS
+```
+
+## 9. 常见失败
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `/healthz` 一直不通 | 镜像拉不动 / 架构不对 | `docker compose logs --tail=50` |
-| 面板能开但保存配置失败 | `config.json` 挂成了 `:ro` | 改 `docker-compose.yml` 去掉 `:ro` |
-| tailscale serve 报错 | 版本参数不同 | 脚本已做探测；仍失败看 `sudo tailscale serve --help` |
-| 浏览器打不开 `http://127.0.0.1:<port>/authorize?...` | 正常，这是回调地址 | 复制整条 URL 去面板粘贴 |
-| 客户端 401 | Key 不对 / 空 Key | 看 `config/config.json` 的 `api_key`，空值 = 不鉴权但只接受本机 |
-| 容器重启后账号没了 | `auths/` 没挂载 | 检查 compose 的 volumes |
+| `哈希不匹配` | 上游重发了 release | 核对后跑 `scripts/upstream-sync.sh --write` |
+| `权限不足 /etc/systemd/system` | 没用 sudo | `sudo ./scripts/install.sh` |
+| `/healthz` 30 秒不通 | 端口被占 / 配置错 | `journalctl -u trae-pool-gateway -n 50` |
+| 面板能开但保存配置失败 | `config/` 不可写 | `sudo chown -R $USER:$USER config` |
+| 重启后账号没了 | `auths/` 被删 | 从 `backups/` 恢复 |
+| 面板打不开但 healthz 正常 | 访问了 `/` 而不是 `/panel/` | 用 `/panel/` |
