@@ -26,8 +26,12 @@ fi
 say "已挂到 tailnet"
 tailscale serve status || true
 
-HOST="$(tailscale status --json 2>/dev/null | sed -n 's/.*"DNSName":"\([^"]*\)".*/\1/p' | head -1)"
-HOST="${HOST%.}"
+# 取本机 tailnet 域名。优先 jq（准确），没有 jq 时退回 sed（可能取到 peer 的域名，仅影响展示）。
+if command -v jq >/dev/null 2>&1; then
+  HOST="$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty' | sed 's/\.$//')"
+else
+  HOST="$(tailscale status --json 2>/dev/null | sed -n 's/.*"DNSName":"\([^"]*\)".*/\1/p' | head -1 | sed 's/\.$//')"
+fi
 cat <<EOF
 
 ────────────────────────────────────────────

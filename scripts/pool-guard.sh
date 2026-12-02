@@ -54,9 +54,12 @@ if [ -f config/config.json ]; then
 fi
 
 # 6. 凭证没进 git
+# 注意：不能用 `git ls-files --error-unmatch a b c` 判——只要有一个路径未被跟踪就整体非零，
+# 而"未被跟踪"恰恰是正确状态，这个写法会永远返回"通过"（假阴性）。
 if git rev-parse --git-dir >/dev/null 2>&1; then
-  if git ls-files --error-unmatch auths config/config.json data >/dev/null 2>&1; then
-    bad "凭证目录被 git 跟踪了！立刻 git rm --cached 并检查 .gitignore"
+  tracked="$(git ls-files -- auths config/config.json data 2>/dev/null)"
+  if [ -n "$tracked" ]; then
+    bad "凭证目录被 git 跟踪了：$(printf '%s' "$tracked" | tr '\n' ' ')"
   else
     ok "凭证未进 git"
   fi
