@@ -4,6 +4,19 @@
 
 目标只有一个：**把手上已有的号变成几个人用的 OpenAI 兼容端点，同时把"全灭"这件事的成本压到可以接受。**
 
+## 文档导航
+
+| 要做什么 | 看这里 |
+|---|---|
+| 第一次部署 | [`docs/02-deploy.md`](docs/02-deploy.md) → 按机器选：[云服务器](docs/02a-deploy-server.md) / [笔记本](docs/02b-deploy-laptop.md) / [Mac mini](docs/02c-deploy-mac.md) |
+| 客户端接上来 | [`docs/10-clients.md`](docs/10-clients.md)（Cherry / Cline / Claude Code / Codex / DSH / curl） |
+| 报错排查 | [`docs/11-troubleshooting.md`](docs/11-troubleshooting.md)（按状态码与现象索引） |
+| 日常运维 | [`docs/05-runbook.md`](docs/05-runbook.md)、[`docs/07-local-operation.md`](docs/07-local-operation.md) |
+| 企业号 / 缓存 | [`docs/06-enterprise-accounts.md`](docs/06-enterprise-accounts.md) |
+| 风险边界 | [`docs/04-risk.md`](docs/04-risk.md) |
+| **全部文档索引** | [`docs/README.md`](docs/README.md) |
+
+
 ---
 
 ## 这套东西解决什么
