@@ -9,7 +9,9 @@
   - session_id 内容不重要（随机 UUID 即可），缓存按 prompt 前缀命中
   - 经本壳后：首次 cache_read=0，第二次 28032/28044 = 99.9%，扣费 0.78 -> 0.08
 
-只做一件事：给 JSON 请求体补 session_id，其余原样流式转发。纯标准库，无依赖。
+另外挂一个只读的成本看板：GET /cost（页面）与 GET /cost/api（JSON）。
+数据来自网关的 /panel/api/usage，按官方价格表换算成金额。
+不进入 /v1 路径，不影响客户端。
 """
 import http.client
 import json
@@ -18,6 +20,7 @@ import sys
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 UPSTREAM_HOST = "127.0.0.1"
 UPSTREAM_PORT = int(os.environ.get("TW2API_PORT", "7864"))
@@ -96,13 +99,46 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._relay("POST")
 
+    # ---------- 成本看板（只读）----------
+    def _serve_cost(self):
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import cost_report
+            rep = cost_report.build_report()
+            path = urlparse(self.path).path.rstrip("/")
+            if path.endswith("/api"):
+                body = json.dumps(rep, ensure_ascii=False, default=str).encode("utf-8")
+                ctype = "application/json; charset=utf-8"
+            else:
+                body = cost_report.render_html(rep).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as exc:
+            msg = f"成本看板生成失败：{exc}".encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(msg)))
+            self.end_headers()
+            self.wfile.write(msg)
+
     def do_GET(self):
+        p = urlparse(self.path).path.rstrip("/")
+        if p in ("/cost", "/cost/api"):
+            self._serve_cost()
+            return
         self._relay("GET")
 
 
 def main():
     srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
-    print(f"[tenant-shim] {LISTEN_HOST}:{LISTEN_PORT} -> {UPSTREAM_HOST}:{UPSTREAM_PORT} (inject session_id)", flush=True)
+    print(f"[tenant-shim] http://{LISTEN_HOST}:{LISTEN_PORT}  ->  gateway {UPSTREAM_HOST}:{UPSTREAM_PORT}", flush=True)
+    print(f"[tenant-shim]   /v1/*   API（自动补 session_id）", flush=True)
+    print(f"[tenant-shim]   /cost   成本看板", flush=True)
     srv.serve_forever()
 
 

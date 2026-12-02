@@ -11,11 +11,12 @@ cd "$(dirname "$0")/.." || exit 2
 [ -x app/tw2api ] || echo "[!] 还没装 app/tw2api，只改配置"
 
 KEY="$(jq -r '.api_key // ""' config/config.json)"
+PORT="${TW2API_PORT:-7864}"
 TMP="$(mktemp)"
 if [ -n "$KEY" ]; then
-  jq --arg api_key "$KEY" -f config/policy.jq config/config.json > "$TMP"
+  jq --arg api_key "$KEY" --arg port "$PORT" -f config/policy.jq config/config.json > "$TMP"
 else
-  jq --arg api_key "$(openssl rand -hex 24)" -f config/policy.jq config/config.json > "$TMP"
+  jq --arg api_key "$(openssl rand -hex 24)" --arg port "$PORT" -f config/policy.jq config/config.json > "$TMP"
 fi
 mv "$TMP" config/config.json
 chmod 600 config/config.json 2>/dev/null || true

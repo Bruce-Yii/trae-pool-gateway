@@ -53,6 +53,32 @@ tail -1 data/usage-history.jsonl | jq .
 | 模型名 4001 | 企业名录拼写不同（`DeepSeek-V4.1-Flash` 大写） | 用 `/v1/models` 返回的 id |
 | Windows 连不上 7865 | WSL localhost 转发失效 | `wsl --shutdown` + 重新触发启动项 |
 | 面板保存配置后策略回退 | 上游面板会写默认值 | `bash scripts/apply-policy.sh` |
+
+## 成本看板
+
+```
+http://127.0.0.1:7865/cost        # 页面，60 秒自动刷新
+http://127.0.0.1:7865/cost/api    # JSON
+```
+
+挂在注入壳（7865）上，和客户端 API 同一个入口，不占额外端口。
+
+内容：按模型 / 按账号 / 按小时的 token 与费用。费用按 TRAE 企业版官方公式换算：
+
+```
+费用 = (输入 − 缓存命中) × 输入单价 + 输出 × 输出单价 + 缓存命中 × 缓存单价
+```
+
+页面同时显示「原价」与「折后」（企业版限时半价活动 5 折）。
+
+数据源是网关的 `/panel/api/usage`，只读，每 10 分钟另存一份到 `data/usage-history.jsonl`（重启不丢）。
+
+命令行模式：
+
+```bash
+python3 scripts/cost_report.py                # 终端表格
+python3 scripts/cost_report.py --html out.html
+```
 ## 端口与环境变量
 
 | 变量 | 默认 | 用途 |
