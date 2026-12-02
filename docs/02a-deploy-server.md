@@ -4,6 +4,10 @@
 
 > 通用步骤（装依赖、跑 `install.sh`、加号、客户端配置）与 `02-deploy.md` 完全一致，本篇只写**差异**和**服务器特有的风险**。
 
+> **企业号（tob_online 租户）必读**：企业号要走 `console.enterprise.trae.cn` 才有 prompt 缓存，
+> 需要在服务器上额外跑一个 `session_id` 注入壳（`scripts/tenant-shim.py`，监听 7865）。
+> 完整步骤见本文第八节。个人号不需要这一步，但缓存恒为 0。
+
 ## 一、先认清：服务器不是"升级版小主机"
 
 | 维度 | 家宽小主机 | 云服务器 |
@@ -88,7 +92,148 @@ rsync -avz --delete root@<服务器>:/opt/trae-pool-gateway/backups/ ~/trae-pool
 | 时间不同步 | 影响 token 过期判断 | `timedatectl` 确认 NTP 正常 |
 | 云监控/告警缺失 | 挂了不知道 | 加一条定时 curl `/healthz` 的告警（Uptime Kuma 或云监控） |
 
-## 五、成本
+## 五、完整部署流程（企业号版）
+
+以下是在一台干净的 Ubuntu 22.04/24.04 上从零到可用的完整命令序列。
+
+### 1. 机器准备
+
+```bash
+sudo apt update && sudo apt install -y curl jq openssl tar git python3 ufw
+```
+
+`python3` 是给 `session_id` 注入壳用的（企业号必需）。
+
+### 2. 拉代码并装
+
+```bash
+git clone <你的仓库> /opt/trae-pool-gateway
+cd /opt/trae-pool-gateway
+./scripts/install-hooks.sh
+sudo ./scripts/install.sh
+```
+
+装完会打印面板地址和 API Key，先记下来。
+
+### 3. 上传账号凭证（在本地做，不要在服务器上登录）
+
+**批量登录必须在有 Chrome 的机器上做**，服务器不要装浏览器、不要存明文密码。
+
+```bash
+# 本地（Windows/Mac）登录，生成 auths/
+node batch-login.js --csv accounts.csv --delay 20 --retry 2 --headless
+
+# 同步到服务器
+rsync -avz auths/ root@<服务器>:/opt/trae-pool-gateway/auths/
+ssh root@<服务器> 'chmod 700 /opt/trae-pool-gateway/auths && systemctl restart trae-pool-gateway'
+```
+
+### 4. 确认企业网关基址（企业号必需）
+
+```bash
+jq '{agent_host: .upstream.agent_host, discovery: .upstream.host_discovery}' config/config.json
+# 期望：{"agent_host":"https://console.enterprise.trae.cn","discovery":false}
+```
+
+`policy.jq` 已经写入这两项。如果面板保存过配置导致回退，跑 `./scripts/apply-policy.sh`。
+
+### 5. 起 session_id 注入壳（企业号必需）
+
+```bash
+# 用 systemd 托管（推荐，比 nohup 稳）
+sudo tee /etc/systemd/system/trae-tenant-shim.service >/dev/null <<'UNIT'
+[Unit]
+Description=Trae enterprise gateway session_id shim
+After=trae-pool-gateway.service
+Requires=trae-pool-gateway.service
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=/usr/bin/python3 __DIR__/scripts/tenant-shim.py
+Restart=always
+RestartSec=5
+StandardOutput=append:__DIR__/data/tenant-shim.log
+StandardError=append:__DIR__/data/tenant-shim.log
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+sudo sed -i "s#__DIR__#/opt/trae-pool-gateway#g; s#__USER__#$USER#g" /etc/systemd/system/trae-tenant-shim.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now trae-tenant-shim
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7865/healthz   # 期望 200
+```
+
+**为什么需要它**：企业租户网关强制要求每个请求带 `session_id`，缺失直接返回 `200 + event:error 4001`，且缓存不生效。壳只做"补一个随机 UUID"，不解析业务协议。
+
+### 6. 验证缓存真的生效
+
+```bash
+KEY="$(jq -r .api_key config/config.json)"
+BODY='{"model":"DeepSeek-V4.1-Flash","max_tokens":8,"messages":[{"role":"user","content":"重复前缀测试文本重复前缀测试文本重复前缀测试文本"}]}'
+
+for i in 1 2; do
+  curl -s -X POST http://127.0.0.1:7865/v1/chat/completions \
+    -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+    -d "$BODY" | jq -c '{prompt:.usage.prompt_tokens, cached:.usage.cached_tokens}'
+done
+```
+
+期望：第二次 `cached` 接近 `prompt`（实测 28k prompt 时 99.9%）。
+
+### 7. 组网与加固
+
+```bash
+sudo ./scripts/expose-tailnet.sh   # 走 tailnet，不开公网端口
+sudo ./scripts/harden.sh           # ufw 只留 SSH + tailscale0
+```
+
+### 8. 开机自启
+
+`install.sh` 已装 systemd 服务并 `enable`。注入壳用第 5 步的 unit（`enable --now`）。两者都会随机器启动。
+
+### 9. 验收
+
+```bash
+./scripts/healthcheck.sh      # 服务 / 注入壳 / 池子 / 策略 全绿
+systemctl status trae-pool-gateway trae-tenant-shim
+curl -s http://127.0.0.1:7864/healthz
+```
+
+## 六、公网端点：能开，但要配对
+
+上游 README 的原话：
+
+> `api_key`（或 `api_keys`）为空时 `/v1/*` 与 `/panel/api/*` 不鉴权，仅适合 `127.0.0.1` 或可信内网；**公网部署必须设密钥并前置 HTTPS 反代与访问限流**。
+
+并且上游没有多 Key 机制（源码只有单个 `api_key`），所以**这个 Key 同时是 API Key 和管理员钥匙**——拿到它就能看凭证、删号、改配置。
+
+三种做法：
+
+| 方案 | 面板安全 | 说明 |
+|---|---|---|
+| **Tailscale（推荐）** | ✅ | 不开公网端口，面板和 API 一起安全 |
+| 反代只放 `/v1` | ⚠️ | 必须 HTTPS + 限流；面板 404 |
+| 裸开 7864 | ❌ | 等于把号池交出去 |
+
+反代示例（Caddy）：
+
+```caddy
+trae.example.com {
+    @api path /v1/* /healthz
+    handle @api {
+        reverse_proxy 127.0.0.1:7865    # 注意：企业号要指到注入壳
+    }
+    respond 404
+}
+```
+
+**关键细节**：反代目标要写 **7865**（注入壳），不是 7864，否则企业号全 4001。另外必须开 `underscores_in_headers on`（Nginx）或确保不丢 `session_id` 类头。
+
+## 七、成本
 
 | 项 | 金额 |
 |---|---|
@@ -99,7 +244,7 @@ rsync -avz --delete root@<服务器>:/opt/trae-pool-gateway/backups/ ~/trae-pool
 
 对比家宽小主机 5~10 元/月：贵 10 倍，换来的是可用性。如果机器只是为了"几个人用"，这笔钱花得不值；如果是"不能断"的场景，可以接受。
 
-## 六、验收（在通用清单之外加几条）
+## 八、验收（在通用清单之外加几条）
 
 - [ ] 安全组入站只有 22，且源是固定 IP
 - [ ] `sudo ufw status` 显示 active，且只有 OpenSSH 和 tailscale0
@@ -108,7 +253,7 @@ rsync -avz --delete root@<服务器>:/opt/trae-pool-gateway/backups/ ~/trae-pool
 - [ ] 异地备份任务已配置并跑过一次
 - [ ] 有一条外部可达性告警
 
-## 七、什么时候该换回家宽小主机
+## 九、什么时候该换回家宽小主机
 
 - 你算完账发现 70 元/月 × 12 已经超过一台 N100
 - 你发现号损频率和 IP 类型强相关（机房 IP 更容易被标记）

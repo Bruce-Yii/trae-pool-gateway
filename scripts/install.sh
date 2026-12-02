@@ -15,19 +15,32 @@ UPSTREAM_REPO="misakano7545/traework2api-panel"
 
 # 可测试性：场景测试会重定向这些路径，生产环境用默认值
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+PORT="${TW2API_PORT:-7864}"   # 端口参数化：场景测试用独立端口，避免杀生产
 SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
 HEALTH_WAIT="${HEALTH_WAIT_SECONDS:-30}"
 
 # ---------- 依赖 ----------
-for c in curl jq openssl tar sha256sum; do
-  command -v "$c" >/dev/null 2>&1 || die "缺少 $c"
+for c in curl jq openssl tar; do
+  command -v "$c" >/dev/null 2>&1 || die "缺少 $c（macOS: brew install $c）"
 done
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256="shasum -a 256"   # macOS 自带，没有 sha256sum
+else
+  die "缺少 sha256 工具（sha256sum 或 shasum）"
+fi
 
-# ---------- 架构 ----------
+# ---------- 平台与架构 ----------
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
   *) die "不支持的架构：$(uname -m)（只支持 amd64 / arm64）" ;;
+esac
+case "$OS" in
+  linux|darwin) ;;
+  *) die "不支持的系统：$OS（支持 linux / darwin）" ;;
 esac
 
 # ---------- 版本与哈希（来自 lock，不信任下载结果） ----------
@@ -45,7 +58,13 @@ say "期望哈希：$WANT_SHA"
 mkdir -p auths data config backups app
 chmod 700 auths data backups 2>/dev/null || true
 
-# ---------- 下载并校验 ----------
+# ---------- 取二进制 ----------
+if [ "$OS" = "darwin" ]; then
+  # 上游只发 linux/windows 包，macOS 走源码编译（纯 Go，无 cgo）
+  say "macOS：从源码构建（上游未发 darwin 包）"
+  bash scripts/build-from-source.sh || die "源码构建失败"
+  STARTED_FROM="source-build"
+else
 PKG="traework2api-panel-${VERSION}-linux-${ARCH}.tar.gz"
 BASE="https://github.com/${UPSTREAM_REPO}/releases/download/${VERSION}"
 TMP="$(mktemp -d)"
@@ -54,7 +73,7 @@ say "下载 $PKG"
 curl -fsSL --max-time 180 -o "$TMP/$PKG" "$BASE/$PKG" \
   || die "下载失败：$BASE/$PKG（版本不存在或网络不通）"
 
-GOT_SHA="$(sha256sum "$TMP/$PKG" | cut -d' ' -f1)"
+GOT_SHA="$($SHA256 "$TMP/$PKG" | cut -d' ' -f1)"
 if [ "$GOT_SHA" != "$WANT_SHA" ]; then
   rm -f "$TMP/$PKG"
   die "哈希不匹配！
@@ -72,20 +91,22 @@ say "解包到 app/"
 tar xzf "$TMP/$PKG" -C app/
 chmod +x app/tw2api
 [ -x app/tw2api ] || die "解包后没有 app/tw2api"
+STARTED_FROM="release"
+fi
 
 # ---------- 配置：上游 example + 策略补丁 ----------
 if [ -f config/config.json ]; then
   say "config/config.json 已存在，保留（重建加 --force）"
   if [ "${1:-}" = "--force" ]; then
     API_KEY="$(openssl rand -hex 24)"
-    jq --arg api_key "$API_KEY" -f config/policy.jq app/config.example.json > config/config.json \
+    jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq app/config.example.json > config/config.json \
       || die "策略补丁失败（上游 schema 变了？跑 upstream-sync.sh）"
     chmod 600 config/config.json
     say "已按 --force 重新生成配置（旧 api_key 失效）"
   fi
 else
   API_KEY="$(openssl rand -hex 24)"
-  jq --arg api_key "$API_KEY" -f config/policy.jq app/config.example.json > config/config.json \
+  jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq app/config.example.json > config/config.json \
     || die "策略补丁失败（上游 schema 变了？跑 upstream-sync.sh）"
   chmod 600 config/config.json
   say "已生成 config/config.json"
@@ -106,7 +127,9 @@ RUN_GROUP="$(id -gn "$RUN_USER" 2>/dev/null || id -gn)"
 # 判定能否装系统服务：有 systemd + 有 root 或免密 sudo
 SUDO=""
 CAN_SYSTEMD=0
-if command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_MARKER" ]; then
+if [ "$OS" = "darwin" ]; then
+  :   # macOS 走 launchd，不探测 systemd
+elif command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_MARKER" ]; then
   if [ "$(id -u)" -eq 0 ]; then
     CAN_SYSTEMD=1
   elif [ "$UNIT_DIR" != "/etc/systemd/system" ]; then
@@ -120,7 +143,18 @@ else
   warn "本机没有 systemd（容器 / WSL 未开 systemd？）"
 fi
 
-if [ "$CAN_SYSTEMD" -eq 1 ]; then
+if [ "$OS" = "darwin" ]; then
+  say "安装 launchd 服务（macOS）"
+  PLIST_DIR="$HOME/Library/LaunchAgents"
+  mkdir -p "$PLIST_DIR"
+  sed -e "s#__DIR__#${INSTALL_DIR}#g" -e "s#__USER__#${RUN_USER}#g" \
+      deploy/com.trae.pool-gateway.plist > "$PLIST_DIR/com.trae.pool-gateway.plist"
+  launchctl bootout "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$PLIST_DIR/com.trae.pool-gateway.plist" \
+    || die "launchctl bootstrap 失败（看 ~/Library/LaunchAgents/com.trae.pool-gateway.plist）"
+  launchctl enable "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
+  STARTED_BY="launchd (com.trae.pool-gateway)"
+elif [ "$CAN_SYSTEMD" -eq 1 ]; then
   say "安装 systemd 服务"
   sed -e "s#__DIR__#${INSTALL_DIR}#g" \
       -e "s#__USER__#${RUN_USER}#g" \
@@ -148,7 +182,7 @@ say "已启动：$STARTED_BY"
 # ---------- 等就绪 ----------
 say "等待 /healthz"
 for i in $(seq 1 "$HEALTH_WAIT"); do
-  if curl -fsS --max-time 2 http://127.0.0.1:7864/healthz >/dev/null 2>&1; then
+  if curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
     say "服务已就绪"
     break
   fi
@@ -166,8 +200,8 @@ cat <<EOF
 ────────────────────────────────────────────
  下一步
 ────────────────────────────────────────────
- 面板（仅本机/tailnet）：http://127.0.0.1:7864/panel/
- API 端点            ：http://127.0.0.1:7864/v1
+ 面板（仅本机/tailnet）：http://127.0.0.1:${PORT}/panel/
+ API 端点            ：http://127.0.0.1:${PORT}/v1
  API Key             ：${KEY}
 
  1. 暴露到 tailnet（不开公网端口）：

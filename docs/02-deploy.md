@@ -9,8 +9,9 @@
 | **家宽小主机**（默认推荐） | 本篇 | N100 / NAS / 旧电脑 | 是 | 真住宅 | 5~10 元/月 | 大多数情况 |
 | **云服务器** | [`02a-deploy-server.md`](02a-deploy-server.md) | 轻量云 2C2G | 是 | 机房网段 | 70~110 元/月 | 家里没条件、不能断 |
 | **笔记本** | [`02b-deploy-laptop.md`](02b-deploy-laptop.md) | 现有笔记本 / WSL | 否（临时） | 随网络漂移 | 0 | 验证、外出 |
+| **Mac mini** | [`02c-deploy-mac.md`](02c-deploy-mac.md) | M 系列 / Intel | 是 | 真住宅 | 已有则 0 | 手上闲置 Mac |
 
-**三者的通用步骤完全相同**，差异只在"机器怎么准备"和"网络怎么走"。
+**四者的通用步骤相同**，差异只在"机器怎么准备"和"网络怎么走"（macOS 额外走源码构建 + launchd）。
 
 ## 部署形态（已实测）
 
@@ -28,6 +29,10 @@
 
 安装脚本做的事：按架构下载 release → 用 `upstream.lock` 里的哈希校验 → 解包 → 生成配置 →
 过两道硬闸（复用纪律 + 策略）→ 装 systemd → 等 `/healthz`。
+
+**macOS 走另一条路**：上游只发 linux/windows 包，没有 darwin。但它是纯 Go（无 cgo、无平台特判），
+`install.sh` 检测到 `darwin` 会自动调 `scripts/build-from-source.sh` 从源码构建，并用 launchd 托管。
+详见 [`02c-deploy-mac.md`](02c-deploy-mac.md)。
 
 ## 0. 前提
 
@@ -96,6 +101,20 @@ http://127.0.0.1:7864/panel/
   `http://127.0.0.1:18080/authorize?auth_code=...` → 粘贴回面板（回调端口由上游写死为 18080）
 
 > Trae 授权页只认 IDE 自己的 `127.0.0.1` 回调，不要把回调改成 tailnet 域名。
+
+
+> **企业号（tob_online 租户）必须用 7865**：企业租户网关强制要求每请求带 `session_id`，
+> 网关本体不发这个字段，需要 `scripts/tenant-shim.py` 注入（监听 7865 → 转发 7864）。
+> 直连 7864 会收到上游 `200 + event:error 4001`，且 **prompt 缓存为 0%**。
+>
+> ```bash
+> # 起注入壳（Linux）
+> sudo systemctl enable --now trae-tenant-shim    # 或 nohup python3 scripts/tenant-shim.py &
+> curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7865/healthz
+> ```
+>
+> 客户端 Base URL 填 `http://127.0.0.1:7865/v1`（或 tailnet 域名对应 7865）。
+> 个人号走 7864 即可，但缓存恒为 0。
 
 ## 6. 客户端配置
 

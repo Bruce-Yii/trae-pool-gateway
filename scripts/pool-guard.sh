@@ -34,7 +34,7 @@ listen="$(jq -r '.listen // ""' config/config.json)"
 case "$listen" in
   127.0.0.1:*) ok "listen=$listen（仅回环）" ;;
   "")          bad "config 里没有 listen 字段" ;;
-  *)           bad "listen=$listen —— 必须 127.0.0.1:7864（上游默认 :7864 会暴露到公网）" ;;
+  *)           bad "listen=$listen —— 必须 127.0.0.1:<端口>（上游默认 :7864 会暴露到公网）" ;;
 esac
 
 # 4. api_key

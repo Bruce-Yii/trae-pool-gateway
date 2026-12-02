@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd 服务（对应 Linux 的 deploy/trae-pool-gateway.service）
+
+  __DIR__ / __USER__ 由 scripts/install.sh 替换。
+  KeepAlive=true 等价于 systemd 的 Restart=always；RunAtLoad 等价 enable --now。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.trae.pool-gateway</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__DIR__/app/tw2api</string>
+    <string>-config</string>
+    <string>__DIR__/config/config.json</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__DIR__</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__DIR__/data/tw2api.log</string>
+  <key>StandardErrorPath</key>
+  <string>__DIR__/data/tw2api.log</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+</dict>
+</plist>

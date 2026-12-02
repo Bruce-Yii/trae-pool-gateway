@@ -10,6 +10,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# 用独立端口段，绝不碰生产 7864；每个场景一个端口
+SCEN_BASE_PORT="${SCEN_BASE_PORT:-7899}"
+export TW2API_PORT="$SCEN_BASE_PORT"
 KEEP=0
 [ "${1:-}" = "--keep" ] && KEEP=1
 
@@ -26,7 +29,7 @@ hdr(){ printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 cleanup_all() {
   for p in "${SERVICE_PIDS[@]:-}"; do kill "$p" 2>/dev/null || true; done
-  pkill -f 'tw2api -config' 2>/dev/null || true
+  pkill -f "traescene\..*/config/config.json" 2>/dev/null || true   # 只杀沙箱里的进程
   if [ "$KEEP" -eq 0 ]; then
     for d in "${SANDBOXES[@]:-}"; do rm -rf "$d"; done
   else
@@ -46,8 +49,8 @@ new_sandbox() {
 }
 
 kill_service() {
-  # 用 -x 精确匹配进程名：-f 会匹配到本脚本自己的命令行，把测试进程一起杀掉
-  pkill -x tw2api 2>/dev/null || true
+  # 只杀沙箱内的进程：-x tw2api 会连生产实例一起杀掉（2026-12-03 实际事故）
+  pkill -f "traescene\..*/config/config.json" 2>/dev/null || true
   sleep 0.5
 }
 
@@ -62,9 +65,9 @@ hdr "S1 全新安装（无 systemd 权限 → nohup 降级）"
 SB="$(new_sandbox)"
 kill_service
 ( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
-if [ "$rc" -eq 0 ] && [ "$(http_code http://127.0.0.1:7864/healthz)" = "200" ] \
-   && [ "$(http_code http://127.0.0.1:7864/panel/)" = "200" ] \
-   && [ "$(post_code http://127.0.0.1:7864/v1/chat/completions)" = "401" ]; then
+if [ "$rc" -eq 0 ] && [ "$(http_code http://127.0.0.1:${TW2API_PORT}/healthz)" = "200" ] \
+   && [ "$(http_code http://127.0.0.1:${TW2API_PORT}/panel/)" = "200" ] \
+   && [ "$(post_code http://127.0.0.1:${TW2API_PORT}/v1/chat/completions)" = "401" ]; then
   ok "安装成功，healthz/panel 200，无 Key 401"
 else
   no "S1 失败 rc=$rc：$(printf '%s' "$out" | tail -5 | tr '\n' ' ')"
@@ -159,7 +162,7 @@ hdr "S6 端口被占用（应在等待超时后失败并留下可读日志）"
 SB6="$(new_sandbox)"
 python3 -c 'import socket,time
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-s.bind(("127.0.0.1",7864)); s.listen(1); time.sleep(60)' &
+s.bind(("127.0.0.1", int(__import__("os").environ.get("TW2API_PORT", "7899")))); s.listen(1); time.sleep(60)' &
 BLOCKER=$!
 sleep 1
 ( cd "$SB6" && SYSTEMD_MARKER=/nonexistent HEALTH_WAIT_SECONDS=4 bash scripts/install.sh ) > "$SB6/install.log" 2>&1; rc=$?; out="$(cat "$SB6/install.log" 2>/dev/null)"
@@ -199,7 +202,7 @@ hdr "S9 listen 改成全网卡时 pool-guard 必须拒绝"
 SB9="$(new_sandbox)"
 (cd "$SB9" && bash scripts/install.sh >/dev/null 2>&1) || true
 kill_service
-jq '.listen = "0.0.0.0:7864"' "$SB9/config/config.json" > "$SB9/tmp.json" && mv "$SB9/tmp.json" "$SB9/config/config.json"
+jq '.listen = "0.0.0.0:" + ($ENV.TW2API_PORT // "7899")' "$SB9/config/config.json" > "$SB9/tmp.json" && mv "$SB9/tmp.json" "$SB9/config/config.json"
 out="$(cd "$SB9" && bash scripts/pool-guard.sh 2>&1)"; rc=$?
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '必须 127.0.0.1'; then
   ok "pool-guard 拒绝全网卡监听"

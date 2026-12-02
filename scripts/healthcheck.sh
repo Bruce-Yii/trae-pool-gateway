@@ -13,6 +13,7 @@
 set -uo pipefail
 SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
 cd "$(dirname "$0")/.." || exit 2
+PORT="${TW2API_PORT:-7864}"
 
 FAIL=0
 ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
@@ -21,7 +22,7 @@ warn() { printf '  \033[1;33m!\033[0m %s\n' "$*"; }
 hdr()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 hdr "服务"
-if curl -fsS --max-time 5 http://127.0.0.1:7864/healthz >/dev/null 2>&1; then
+if curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
   ok "/healthz 正常"
 else
   bad "/healthz 不通"
@@ -47,13 +48,13 @@ fi
 
 if command -v ss >/dev/null 2>&1; then
   # 只看本地地址列（第 4 列）。ss 的远端列永远是 0.0.0.0:*，不能整行 grep。
-  listening="$(ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E ':7864$' || true)"
+  listening="$(ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E ":${PORT}$" || true)"
   if [ -z "$listening" ]; then
-    bad "没监听 7864"
-  elif printf '%s\n' "$listening" | grep -qvE '^127\.0\.0\.1:7864$'; then
-    bad "7864 绑定地址异常：$listening（必须只有 127.0.0.1:7864）"
+    bad "没监听 ${PORT}"
+  elif printf '%s\n' "$listening" | grep -qvE "^127\\.0\\.0\\.1:${PORT}$"; then
+    bad "${PORT} 绑定地址异常：$listening（必须只有 127.0.0.1:${PORT}）"
   else
-    ok "监听 127.0.0.1:7864（仅回环）"
+    ok "监听 127.0.0.1:${PORT}（仅回环）"
   fi
 fi
 
