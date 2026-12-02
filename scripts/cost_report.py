@@ -156,27 +156,16 @@ def build_report():
             "credits": s.get("credits", 0),
         })
 
-    # ---- 真实花费：账号余额变化（唯一真相）----
-    # 网关的 usage.credits 是企业池估算值，实测虚高 8 倍（553.87 vs 真实 69），
-    # 不能用它换算金额。只有上游余额变化是真钱。
-    real_credits = 0
-    for a in overview.get("accounts", []):
-        cur = a.get("credits") or 0
-        total = a.get("credits_total") or 0
-        if total > 0:
-            real_credits += max(0, total - cur)
-    real_cost = real_credits * 0.08   # 500 积分 = 40 元
-
+    # ---- 计费：token × 官方单价 ----
+    # 依据：官方计费文档公式 + 官方导出 xlsx（73 条明细重算误差 3e-7）
+    # 不用 credits：上游该计数器刷不新（10 个号 refresh 全 401），
+    # 实测 3 小时消耗 1.97 亿 token 而 credits 一分未掉，与计费无关。
     tot = usage.get("totals", {})
     prompt = tot.get("prompt_tokens", 0)
     cache = tot.get("cache_hit_tokens", 0)
 
-    # 用「按官方公式算的成本」做分摊比例，再缩放到 real_cost
-    calc_total = total
-    scale = (real_cost / calc_total) if calc_total > 0 else 0
-    for r in rows:
-        r["cost"] = r["cost"] * scale
-        r["cost_discount"] = r["cost_discount"] * scale
+    real_cost = total * DISCOUNT      # 活动 5 折
+    real_credits = 0                  # 兼容旧字段，保留占位
 
     return {
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -188,8 +177,8 @@ def build_report():
             "completion": tot.get("completion_tokens", 0),
             "cache": cache,
             "cache_rate": (cache / prompt * 100) if prompt else 0,
-            "cost": total * scale,
-            "cost_discount": total * DISCOUNT * scale,
+            "cost": total,
+            "cost_discount": total * DISCOUNT,
             "real_cost": real_cost,
             "real_credits": real_credits,
         },
@@ -223,8 +212,8 @@ def print_terminal(rep):
     print(f"请求 {t['requests']}  错误 {t['errors']}  "
           f"输入 {fmt_tok(t['prompt'])}  输出 {fmt_tok(t['completion'])}  "
           f"缓存命中 {t['cache_rate']:.1f}%")
-    print(f"实际花费 {fmt_money(t.get('real_cost', 0))}（{t.get('real_credits', 0)} 积分，按账号余额变化）")
-    print(f"按 token 分摊 {fmt_money(t['cost'])}")
+    print(f"实际花费 {fmt_money(t.get('cost_discount', 0))}（token × 官方单价 × 0.5）")
+    print(f"原价 {fmt_money(t['cost'])}")
     print("─" * 74)
     print(f"{'模型':<32} {'请求':>6} {'输入':>9} {'输出':>8} {'缓存%':>7} {'费用':>10}")
     for r in rep["rows"]:

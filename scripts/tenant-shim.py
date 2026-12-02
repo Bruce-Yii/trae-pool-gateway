@@ -30,6 +30,9 @@ MAX_BODY = 64 * 1024 * 1024
 PASS_HEADERS = {"authorization", "x-api-key", "content-type", "accept", "user-agent",
                 "anthropic-version", "anthropic-beta", "openai-beta"}
 CHUNK = 64 * 1024
+# 逐跳头不能透传（拆分 panel-proxy 时漏了这个常量，导致 /panel 转发 NameError）
+HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+              "te", "trailers", "transfer-encoding", "upgrade", "host"}
 
 # 消费池小写名 → 企业池大写名
 # 为什么需要：企业网关用错名录时仍会转发，但不分配前缀缓存，
@@ -149,7 +152,51 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._relay("POST")
 
+    def _forward_to_panel(self):
+        """面板相关请求转发给独立的面板代理进程（7866）。
+
+        为什么不能直接 _relay：7864 是上游原版面板，没有我们的补丁
+        （积分→元、免登录、模型单价）。必须绕到 7866 才有这些。
+        """
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
+        headers["Content-Length"] = str(len(body))
+        try:
+            conn = http.client.HTTPConnection(PANEL_HOST, PANEL_PORT, timeout=120)
+            conn.request(self.command, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() in HOP_BY_HOP or k.lower() == "content-length":
+                    continue
+                self.send_header(k, v)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while True:
+                chunk = resp.read(CHUNK)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            conn.close()
+        except Exception as exc:
+            sys.stderr.write(f"[tenant-shim] panel forward failed: {exc}\n")
+            msg = f"panel proxy unreachable: {exc}".encode()
+            self.send_response(502)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(msg)))
+            self.end_headers()
+            self.wfile.write(msg)
+        finally:
+            self.close_connection = True
+
     def do_GET(self):
+        p = urlparse(self.path).path
+        # 面板与成本看板 → 转发到 7866（那里有补丁）
+        if p.startswith("/panel") or p.startswith("/cost"):
+            self._forward_to_panel()
+            return
         self._relay("GET")
 
 

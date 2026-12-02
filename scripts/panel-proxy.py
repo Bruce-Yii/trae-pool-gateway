@@ -155,24 +155,46 @@ PANEL_PATCH = """
     }
   }
 
-  // 额度合计：前端把各账号相加会出浮点误差（394.4800000000001），格式化到 2 位
+  // ---- 覆盖 fmtCredits：金额统一输出「¥X.XX」----
+  // 上游原实现只输出裸数字，且 0 显示「—」。
+  // 数据层已经把值换算成元，所以这里只负责加货币符号 + 统一精度。
+  if (typeof fmtCredits === 'function') {
+    fmtCredits = function (v) {
+      var n = Number(v);
+      if (!isFinite(n)) n = 0;
+      // 0 也显示 ¥0.00：真实花费为 0 就是 0，不是「没有数据」
+      var s;
+      if (n >= 100) s = n.toFixed(1);
+      else if (n >= 1) s = n.toFixed(2);
+      else s = n.toFixed(3);
+      return '\u00a5' + s;
+    };
+  }
+
+  // ---- 额度合计：格式化成「¥X.XX/¥Y.YY」----
   function fixSum() {
     var el = document.getElementById('sCredits');
     if (!el) return;
     var t = (el.textContent || '').trim();
-    if (!t || t.indexOf('/') < 0) return;
+    if (!t) return;
     var parts = t.split('/');
     var a = parseFloat(parts[0]);
-    var b = parseFloat(parts[1]);
-    if (isNaN(a) || isNaN(b)) return;
-    var fixed = a.toFixed(2) + '/' + b.toFixed(2);
+    var b = parts[1] ? parseFloat(parts[1]) : NaN;
+    if (isNaN(a)) return;
+    var fixed = '\u00a5' + a.toFixed(2) + (isNaN(b) ? '' : '/\u00a5' + b.toFixed(2));
     if (t !== fixed) el.textContent = fixed;
   }
 
   document.addEventListener('DOMContentLoaded', function () {
     fixLabels();
     fixSum();
-    setInterval(fixSum, 1000);
+    setInterval(fixSum, 800);
+    // sCredits 被上游异步重写：直接盯这个节点，任何变化立刻修正
+    var sumEl = document.getElementById('sCredits');
+    if (sumEl) {
+      var sumObs = new MutationObserver(function () { fixSum(); });
+      sumObs.observe(sumEl, { childList: true, characterData: true, subtree: true });
+    }
     var mo = new MutationObserver(function () { fixLabels(); });
     mo.observe(document.body, { childList: true, subtree: true });
     setInterval(function () {
@@ -317,6 +339,67 @@ class Handler(BaseHTTPRequestHandler):
         miss = (prompt or 0) - cache
         return (miss * p[0] + (completion or 0) * p[1] + cache * p[2]) / 1_000_000
 
+    def _spent_by_token(self):
+        """按 token × 官方单价算总花费（元，含 5 折）。"""
+        try:
+            conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=20)
+            conn.request("GET", "/panel/api/usage",
+                         headers={"Authorization": "Bearer " + panel_api_key()})
+            usage = json.loads(conn.getresponse().read())
+            conn.close()
+            total = 0.0
+            for m in usage.get("by_model", []):
+                c = self._cost_of(m.get("key", ""),
+                                  m.get("prompt_tokens", 0),
+                                  m.get("completion_tokens", 0),
+                                  m.get("cache_hit_tokens", 0))
+                if c:
+                    total += c * self.DISCOUNT
+            return {}, round(total, 2)
+        except Exception as exc:
+            sys.stderr.write("[panel-proxy] spent_by_token failed: %s\n" % exc)
+            return {}, 0.0
+
+    def _account_tokens(self):
+        """各账号 token 占比（分摊总花费）。返回 {uid: share}。"""
+        try:
+            conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=20)
+            conn.request("GET", "/panel/api/usage",
+                         headers={"Authorization": "Bearer " + panel_api_key()})
+            usage = json.loads(conn.getresponse().read())
+            conn.close()
+            accs = usage.get("by_account", [])
+            total = sum(float(a.get("prompt_tokens") or 0) + float(a.get("completion_tokens") or 0)
+                        for a in accs)
+            if not total:
+                return {}
+            return {str(a.get("key")): (float(a.get("prompt_tokens") or 0) +
+                                        float(a.get("completion_tokens") or 0)) / total
+                    for a in accs}
+        except Exception as exc:
+            sys.stderr.write("[panel-proxy] account_tokens failed: %s\n" % exc)
+            return {}
+    def _real_spending(self):
+        """返回 (uid → 元, 总额元)。真实花费 = (credits_total - credits) × 0.08。"""
+        try:
+            conn = http.client.HTTPConnection(UPSTREAM_HOST, UPSTREAM_PORT, timeout=20)
+            conn.request("GET", "/panel/api/overview",
+                         headers={"Authorization": "Bearer " + panel_api_key()})
+            ov = json.loads(conn.getresponse().read())
+            conn.close()
+            real, total = {}, 0.0
+            for a in ov.get("accounts", []):
+                cur = float(a.get("credits") or 0)
+                tot = float(a.get("credits_total") or 0)
+                if tot > 0:
+                    spent = round((tot - cur) * CREDIT_TO_YUAN, 2)
+                    real[str(a.get("uid"))] = spent
+                    total += spent
+            return real, round(total, 2)
+        except Exception as exc:
+            sys.stderr.write(f"[panel-proxy] real_spending failed: {exc}\n")
+            return {}, 0.0
+
     def _rewrite_panel_api(self, path, body_bytes):
         """把面板 API 里的金额字段换成按 token × 官方单价算出的真实费用。
 
@@ -331,18 +414,22 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if path == "/panel/api/usage":
+                # 计费：token × 官方单价（唯一能用官方 xlsx 验证的算法）
+                # 公式：(输入−缓存)×输入单价 + 输出×输出单价 + 缓存×缓存单价
                 models = data.get("by_model", [])
                 total = 0.0
                 for m in models:
-                    c = self._cost_of(m.get("key", ""), m.get("prompt_tokens", 0),
-                                      m.get("completion_tokens", 0), m.get("cache_hit_tokens", 0))
+                    c = self._cost_of(m.get("key", ""),
+                                      m.get("prompt_tokens", 0),
+                                      m.get("completion_tokens", 0),
+                                      m.get("cache_hit_tokens", 0))
                     if c is None:
                         c = 0.0
                     m["credits"] = round(c * self.DISCOUNT, 4)
                     total += c * self.DISCOUNT
                 data.setdefault("totals", {})["credits"] = round(total, 2)
 
-                # 按账号分摊：用各账号 token 占比
+                # 按账号分摊：用 token 占比（账号维度没有模型信息，只能按量分摊）
                 accs = data.get("by_account", [])
                 tsum = sum(float(a.get("prompt_tokens") or 0) + float(a.get("completion_tokens") or 0)
                            for a in accs)
@@ -361,12 +448,32 @@ class Handler(BaseHTTPRequestHandler):
                     x["credits"] = round(total * share, 4)
 
             elif path == "/panel/api/overview":
-                # 账号额度：按 token 计费口径，余额字段换算成"元"只能按席位额度比例
-                # 500 积分 = 40 元（这是席位额度，不是 token 单价）
-                for a in data.get("accounts", []):
-                    for k in ("credits", "credits_total", "expire_credits"):
-                        if k in a and a[k] is not None:
-                            a[k] = round(float(a[k]) * 0.08, 2)
+                # 额度按 token 成本反推，不用失效的 credits 计数器
+                # 理由：10 个号 refresh 全 401，credits 是旧值
+                #      实测 3 小时消耗 1.97 亿 token 而 credits 一分未掉
+                # 每号总额 = credits_total × 0.08（500 积分 = 40 元）
+                # 每号已用 = 该号 token 成本（按 token 占比分摊总成本）
+                spent_by_uid, total_spent = self._spent_by_token()
+
+                accs = data.get("accounts", [])
+                # 总额（元）
+                total_quota = 0.0
+                for a in accs:
+                    tot = float(a.get("credits_total") or 0)
+                    total_quota += tot * CREDIT_TO_YUAN
+
+                # 按账号分摊已用（用 by_account 的 token 量占比）
+                usage_tokens = self._account_tokens()
+
+                for a in accs:
+                    uid = str(a.get("uid", ""))
+                    tot = float(a.get("credits_total") or 0) * CREDIT_TO_YUAN
+                    # 该号 token 占比 × 总花费
+                    share = usage_tokens.get(uid, 0.0)
+                    used = round(total_spent * share, 2) if total_spent else 0.0
+                    a["credits"] = round(max(0.0, tot - used), 2)      # 剩余（元）
+                    a["credits_total"] = round(tot, 2)                  # 总额（元）
+                    a["expire_credits"] = a["credits"]                  # 到期额（元）
 
             elif path == "/panel/api/packages":
                 items = data if isinstance(data, list) else data.get("items") or data.get("packages") or []
