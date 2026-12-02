@@ -109,3 +109,39 @@ curl -s -X POST http://127.0.0.1:7864/v1/chat/completions \
 | 积分/签到接口 | 有 | **无**（需关闭相关定时任务） |
 | 模型推理端点 | `api5-normal.mchost.guru` | **同一个** |
 | 计费 | 积分 | 企业套餐额度（网关记 credit 数值正常） |
+
+## 批量登录（实测通过，2026-12-02）
+
+每个企业号在网页端可直接用「邮箱 + 密码」登录，无需验证码。已实现自动化：
+
+```
+Playwright 打开 console.enterprise.trae.cn/authorization?...loginScope=tob&code_challenge=...
+  → 跳 /login：input[name=email] + input[type=password] + 勾 div.toc-checkbox-wrapper
+  → 点 div.toc-btn-base「登录」→ 授权页点「继续使用此账号」
+  → 本地回调 127.0.0.1:18200/authorize?...&userJwt={"Token","RefreshToken","TokenExpireAt"}
+  → 直接写 auths/trae-<uid>.json（uid 取 JWT.data.user_id，企业 ID 取 userInfo.RoleInfo.TenantID）
+```
+
+单号约 20 秒。每号独立浏览器上下文 + 独立 device_id/machine_id/PKCE。
+
+建议节奏：**一次 20 个，号间 delay 15~20 秒**（连续快速登录会被风控打回登录页）。
+550 个约 28 批、累计 4~5 小时，可挂机；失败号自动记 `failed.txt` 下轮重试。
+
+## 续期：走不通，靠定期重登
+
+实测：网页登录拿到的 refreshToken 拿去调 `/trae/api/v3/oauth/ExchangeToken`（带 DeviceProof 签名）
+返回 `20101 refresh token is invalid`——服务端把它绑在登录设备/会话上，换环境不可用。
+桌面客户端导出的 refreshToken 同样失败（被客户端轮换掉）。
+
+**结论**：accessToken 14 天到期后，重新批量登录一轮即可（脚本幂等，覆盖同名文件）。
+建议每 **13 天**跑一次，留 1 天缓冲。
+
+## 策略会被上游面板覆盖（重要）
+
+实测发现：面板保存配置后，`config/config.json` 会被重写成上游默认值
+（`max_in_flight` / `breaker_threshold` 从 2 变回 3），策略静默失效。
+发现 `pool-guard` 报错时跑：
+
+```bash
+./scripts/apply-policy.sh
+```
