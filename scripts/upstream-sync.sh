@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
 # 上游契约与锁文件管理。
 #
-#   ./scripts/upstream-sync.sh           # 网络检查：字段在不在、compose 差在哪（升级前跑）
-#   ./scripts/upstream-sync.sh --write   # 重建 upstream.lock（改了守卫/策略/版本后跑）
+#   ./scripts/upstream-sync.sh           # 网络检查：字段在不在、配置差异（升级前跑）
+#   ./scripts/upstream-sync.sh --write   # 重建 upstream.lock（改守卫/策略/版本后跑）
 #   ./scripts/upstream-sync.sh --check   # 离线校验：锁是否与仓库一致（CI 跑）
 #
-# 为什么要锁：守卫和策略补丁如果能在没人知道的情况下被改，"不重造上游"就只是口号。
-# 锁把"守卫文件 + 策略文件 + 字段清单 + 版本"绑成一个可校验的组合，
-# 任何一处改动都必须显式重建锁，并在 diff 里留下痕迹。
+# 锁把「二进制哈希 + 字段清单 + 守卫哈希 + 策略哈希 + 版本」绑成一组，
+# 任何一处改动都必须显式重建锁，并在 diff 里留痕。
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
-MODE="${1:-check-contract}"
+MODE="${1:-contract}"
 case "$MODE" in
-  --write|--check|check-contract) ;;
+  --write|--check|contract) ;;
   *) echo "用法：$0 [--write|--check]" >&2; exit 2 ;;
 esac
 
@@ -21,14 +20,13 @@ UPSTREAM_REPO="misakano7545/traework2api-panel"
 LOCK="upstream.lock"
 
 [ -f .env.example ] || { echo "缺少 .env.example" >&2; exit 1; }
-IMAGE="$(grep -E '^TW2API_IMAGE=' .env.example | cut -d= -f2-)"
-TAG="${IMAGE##*:}"
-TAG="${TAG%%@*}"
-echo "上游版本：$TAG"
+VERSION="$(grep -E '^TW2API_VERSION=' .env.example | cut -d= -f2 | tr -d '"'\''' | tr -d ' ')"
+echo "上游版本：$VERSION"
 
 # 我们覆盖的字段清单 —— 必须与 config/policy.jq 保持一致
 PATHS=(
   "api_key"
+  "listen"
   "schedule.checkin_enabled"
   "schedule.keepalive_enabled"
   "schedule.keepalive_hours"
@@ -49,10 +47,13 @@ sha() { sha256sum "$1" | cut -d' ' -f1; }
 # ---------------- --write ----------------
 if [ "$MODE" = "--write" ]; then
   mkdir -p work/upstream
-  BASE="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${TAG}"
-  echo "拉取上游 config.example.json"
+  BASE="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${VERSION}"
+  REL="https://github.com/${UPSTREAM_REPO}/releases/download/${VERSION}"
+  echo "拉取上游 config.example.json 与 checksums.txt"
   curl -fsSL --max-time 30 "$BASE/config.example.json" -o work/upstream/config.example.json \
-    || { echo "拉不到上游模板，tag 可能不存在" >&2; exit 1; }
+    || { echo "拉不到配置模板" >&2; exit 1; }
+  curl -fsSL --max-time 30 "$REL/checksums.txt" -o work/upstream/checksums.txt \
+    || { echo "拉不到 checksums.txt（release 不存在？）" >&2; exit 1; }
 
   missing=0
   for p in "${PATHS[@]}"; do
@@ -63,13 +64,16 @@ if [ "$MODE" = "--write" ]; then
   done
   [ "$missing" -eq 0 ] || { echo "字段缺失，先修 policy.jq" >&2; exit 1; }
 
+  amd="$(grep -E "linux-amd64\.tar\.gz$" work/upstream/checksums.txt | awk '{print $1}')"
+  arm="$(grep -E "linux-arm64\.tar\.gz$" work/upstream/checksums.txt | awk '{print $1}')"
+  [ -n "$amd" ] && [ -n "$arm" ] || { echo "checksums.txt 里没有 linux 二进制哈希" >&2; exit 1; }
+
   FIELDS_JSON="$(printf '%s\n' "${PATHS[@]}" | jq -R . | jq -s .)"
   GEN="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
   jq -n \
     --arg upstream "$UPSTREAM_REPO" \
-    --arg tag "$TAG" \
-    --arg image "$IMAGE" \
+    --arg tag "$VERSION" \
+    --arg amd "$amd" --arg arm "$arm" \
     --argjson fields "$FIELDS_JSON" \
     --arg guard "$(sha scripts/reuse-guard.sh)" \
     --arg policy "$(sha config/policy.jq)" \
@@ -77,7 +81,7 @@ if [ "$MODE" = "--write" ]; then
     '{
       upstream: $upstream,
       tag: $tag,
-      image: $image,
+      release: { "linux-amd64": $amd, "linux-arm64": $arm },
       policyFields: $fields,
       guardSha256: $guard,
       policySha256: $policy,
@@ -85,7 +89,7 @@ if [ "$MODE" = "--write" ]; then
     }' > "$LOCK"
 
   echo "已写 $LOCK"
-  jq -c '{tag, guardSha256, policySha256, generatedAt}' "$LOCK"
+  jq -c '{tag, release, generatedAt}' "$LOCK"
   exit 0
 fi
 
@@ -96,12 +100,17 @@ if [ "$MODE" = "--check" ]; then
   [ -f "$LOCK" ] || { echo "缺少 $LOCK，跑 --write" >&2; exit 1; }
 
   lock_tag="$(jq -r '.tag' "$LOCK")"
-  [ "$lock_tag" = "$TAG" ] && echo "  ✓ 版本一致：$TAG" || { echo "  ✗ 版本不一致：锁=$lock_tag 仓库=$TAG"; FAIL=1; }
+  [ "$lock_tag" = "$VERSION" ] && echo "  ✓ 版本一致：$VERSION" || { echo "  ✗ 版本不一致：锁=$lock_tag 仓库=$VERSION"; FAIL=1; }
 
   [ "$(jq -r '.guardSha256' "$LOCK")" = "$(sha scripts/reuse-guard.sh)" ] \
     && echo "  ✓ 守卫哈希一致" || { echo "  ✗ 守卫被改动（跑 --write 并说明理由）"; FAIL=1; }
   [ "$(jq -r '.policySha256' "$LOCK")" = "$(sha config/policy.jq)" ] \
     && echo "  ✓ 策略哈希一致" || { echo "  ✗ 策略被改动（跑 --write 并说明理由）"; FAIL=1; }
+
+  for k in linux-amd64 linux-arm64; do
+    h="$(jq -r --arg k "$k" '.release[$k] // empty' "$LOCK")"
+    [ -n "$h" ] && echo "  ✓ lock 含 $k 哈希" || { echo "  ✗ lock 缺 $k 哈希"; FAIL=1; }
+  done
 
   want="$(jq -r '.policyFields | sort | join(",")' "$LOCK")"
   got="$(printf '%s\n' "${PATHS[@]}" | sort | paste -sd, -)"
@@ -112,12 +121,10 @@ fi
 
 # ---------------- 默认：网络契约检查 ----------------
 mkdir -p work/upstream
-BASE="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${TAG}"
-for f in config.example.json docker-compose.yml; do
-  curl -fsSL --max-time 30 "$BASE/$f" -o "work/upstream/$f" \
-    || { echo "取不到 $f（tag 或网络问题）" >&2; exit 1; }
-  echo "  已取 $f"
-done
+BASE="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${VERSION}"
+curl -fsSL --max-time 30 "$BASE/config.example.json" -o work/upstream/config.example.json \
+  || { echo "取不到 config.example.json" >&2; exit 1; }
+echo "  已取 config.example.json"
 
 FAIL=0
 echo
@@ -143,8 +150,20 @@ else
 fi
 
 echo
-echo "── 3. 与上游 docker-compose 的差异（应当只有 image/ports/container_name/logging）"
-diff -u work/upstream/docker-compose.yml docker-compose.yml || true
+echo "── 3. 已安装二进制是否与 lock 一致"
+if [ -x app/tw2api ]; then
+  case "$(uname -m)" in
+    x86_64|amd64) K=linux-amd64 ;;
+    aarch64|arm64) K=linux-arm64 ;;
+    *) K="" ;;
+  esac
+  if [ -n "$K" ]; then
+    echo "  已安装：$(app/tw2api -h 2>&1 | head -1 || true)"
+    echo "  提示：二进制哈希在安装时由 install.sh 校验，这里不做二次校验"
+  fi
+else
+  echo "  （未安装 app/tw2api）"
+fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then

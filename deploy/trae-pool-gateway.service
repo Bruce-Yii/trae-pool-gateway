@@ -1,0 +1,27 @@
+[Unit]
+Description=trae-pool-gateway (upstream traework2api-panel)
+Documentation=https://github.com/Bruce-Yii/trae-pool-gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/app/tw2api -config __DIR__/config/config.json
+Restart=always
+RestartSec=3
+
+# 上游进程只需要写 auths/ data/，以及面板会改 config/config.json
+ReadWritePaths=__DIR__/auths __DIR__/data __DIR__/config
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -49,19 +49,21 @@ else
   ok "脚本不含协议端点"
 fi
 
-hdr "3. compose 不得 build、不得暴露公网"
-if grep -qE '^[[:space:]]*build:' docker-compose.yml 2>/dev/null; then
-  bad "compose 里有 build:（应直接用上游 GHCR 镜像）"
+hdr "3. 部署单元必须是 systemd，且不引入第二套编排"
+UNIT="deploy/trae-pool-gateway.service"
+if [ -f "$UNIT" ]; then
+  grep -qE '^ExecStart=.*app/tw2api.*-config' "$UNIT" && ok "ExecStart 指向上游二进制" || bad "ExecStart 没指向 app/tw2api"
+  grep -qE '^Restart=always' "$UNIT" && ok "自动重启" || bad "缺 Restart=always"
+  grep -qE '^ProtectSystem=strict' "$UNIT" && ok "文件系统保护" || warn "建议加 ProtectSystem=strict"
+  grep -qE '0\.0\.0\.0' "$UNIT" && bad "unit 里有 0.0.0.0" || ok "unit 不含公网绑定"
 else
-  ok "用上游镜像，不在本地构建"
+  bad "缺少 $UNIT"
 fi
-if grep -qE '(0\.0\.0\.0|\*):7864' docker-compose.yml 2>/dev/null; then
-  bad "端口暴露到公网"
+if [ -f docker-compose.yml ]; then
+  bad "出现 docker-compose.yml —— 已验证可用路径是二进制+systemd，不要维护两套部署"
 else
-  ok "端口只绑回环"
+  ok "没有第二套容器编排"
 fi
-grep -q '127\.0\.0\.1:7864:7864' docker-compose.yml 2>/dev/null \
-  && ok "端口映射正确" || bad "没找到 127.0.0.1:7864:7864"
 
 hdr "4. 不自己解析上游的日志/用量/账号状态"
 if grep -qE "grep -[a-zA-Z]* .*(429|403|BLOCKED)" scripts/healthcheck.sh 2>/dev/null; then
@@ -76,12 +78,16 @@ else
 fi
 
 hdr "5. 上游版本必须钉扎"
-if grep -qE '^TW2API_IMAGE=.*:latest$' .env.example 2>/dev/null; then
+if grep -qE '^TW2API_VERSION=latest' .env.example 2>/dev/null; then
   bad ".env.example 仍是 latest"
-elif grep -qE '^TW2API_IMAGE=' .env.example 2>/dev/null; then
-  ok "版本已钉扎：$(grep -E '^TW2API_IMAGE=' .env.example | cut -d= -f2-)"
+elif grep -qE '^TW2API_VERSION=' .env.example 2>/dev/null; then
+  V="$(grep -E '^TW2API_VERSION=' .env.example | cut -d= -f2)"
+  ok "版本已钉扎：$V"
+  if [ -f upstream.lock ]; then
+    [ "$(jq -r '.tag' upstream.lock)" = "$V" ] && ok "与锁里的版本一致" || bad "版本与 upstream.lock 不一致"
+  fi
 else
-  bad ".env.example 缺少 TW2API_IMAGE"
+  bad ".env.example 缺少 TW2API_VERSION"
 fi
 
 hdr "6. 凭证与运行态不得入库"
@@ -93,7 +99,7 @@ else
 fi
 
 hdr "7. 仓库内不得出现实现语言（只允许胶水层）"
-ALLOWED_RE='\.(sh|jq|ya?ml|md|json|lock|example)$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
+ALLOWED_RE='\.(sh|jq|ya?ml|md|json|lock|example|service)$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
 violations="$(git ls-files 2>/dev/null | grep -vE "$ALLOWED_RE" || true)"
 if [ -n "$violations" ]; then
   bad "出现非胶水文件（等于开始自研实现）："
@@ -114,16 +120,32 @@ else
   ok "外呼只有上游/镜像/组网/安装源"
 fi
 
-hdr "9. 部署后镜像必须钉 digest"
-if [ -f .env ]; then
-  IMG="$(grep -E '^TW2API_IMAGE=' .env | cut -d= -f2- || true)"
-  case "$IMG" in
-    *@sha256:*) ok "已钉 digest" ;;
-    "")         bad ".env 里没有 TW2API_IMAGE" ;;
-    *)          bad "镜像仍是 tag 形式（$IMG）——部署后必须改成 @sha256: 形式，tag 可被重指" ;;
-  esac
+hdr "9. 二进制哈希必须钉在锁里，且安装结果与锁一致"
+if [ ! -f upstream.lock ]; then
+  bad "缺少 upstream.lock"
 else
-  warn "没有 .env（未部署环境），跳过 digest 检查"
+  miss=""
+  for k in linux-amd64 linux-arm64; do
+    h="$(jq -r --arg k "$k" '.release[$k] // empty' upstream.lock)"
+    [ -n "$h" ] || miss="$miss $k"
+  done
+  [ -z "$miss" ] && ok "锁里有 amd64/arm64 二进制哈希" || bad "锁里缺哈希：$miss"
+
+  # install.sh 会把"实际校验通过的哈希"写进 data/installed.json（gitignored）
+  if [ -f data/installed.json ] && [ -x app/tw2api ]; then
+    case "$(uname -m)" in
+      x86_64|amd64) K=linux-amd64 ;;
+      aarch64|arm64) K=linux-arm64 ;;
+      *) K="" ;;
+    esac
+    if [ -n "$K" ]; then
+      want="$(jq -r --arg k "$K" '.release[$k]' upstream.lock)"
+      got="$(jq -r '.sha256' data/installed.json)"
+      [ "$want" = "$got" ] && ok "已安装二进制与锁一致" || bad "已安装二进制哈希与锁不一致（重装）"
+    fi
+  else
+    warn "尚未安装 app/tw2api，跳过安装态校验"
+  fi
 fi
 
 hdr "10. 守卫与策略未被静默改动"

@@ -1,9 +1,13 @@
 {
   "upstream": "misakano7545/traework2api-panel",
   "tag": "v2026.11.25.1753",
-  "image": "ghcr.io/misakano7545/traework2api-panel:v2026.11.25.1753",
+  "release": {
+    "linux-amd64": "cdf8e14c7fd70041784b87dc22100d2dbd6c5a1a0ce3dd21c92e8c95c04e82d5",
+    "linux-arm64": "ede1e6d35479ca0b46508cbb65b584b4f406ddcebab965b865a949a85cb9a0e4"
+  },
   "policyFields": [
     "api_key",
+    "listen",
     "schedule.checkin_enabled",
     "schedule.keepalive_enabled",
     "schedule.keepalive_hours",
@@ -18,7 +22,7 @@
     "cooldown.soft_rate_max",
     "session_sticky.ttl"
   ],
-  "guardSha256": "ad738079db4239754d2e46aef85a835ff315349c0920b527ff8b4bdecf3837e0",
-  "policySha256": "2293eaa5ff7da3cabfcc0fa37006ae1ca66dd018940290ac7cb71aea8cd50da6",
-  "generatedAt": "2026-12-02T06:14:11Z"
+  "guardSha256": "932e7558b791f0da903769a8ebda92e5abcae8509141a452d608eeb4e6093e19",
+  "policySha256": "5e57b2e776edd6524ecb62e4e87af418274d6d64d0d129feb5608a276fe2e874",
+  "generatedAt": "2026-12-02T06:24:15Z"
 }

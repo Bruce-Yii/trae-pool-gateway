@@ -9,13 +9,17 @@
 
 def req($p):
   if getpath($p) == null
-  then error("上游配置缺少字段 \($p | join("."))，可能 schema 变了。先跑 scripts/upstream-sync.sh 看差异")
+  then error("上游配置缺少字段 \($p | join("."))，可能 schema 变了。先跑 scripts/upstream-sync.sh")
   else . end;
 
 def setv($p; $v): req($p) | setpath($p; $v);
 
 # 鉴权：install.sh 生成后注入
 setv(["api_key"]; $api_key)
+
+# 监听：上游默认 ":7864"（等于 0.0.0.0，全网卡可达）。
+# 本方案要求只绑回环，公网打不到；对外访问一律走 tailscale。
+| setv(["listen"]; "127.0.0.1:7864")
 
 # 签到：必须关。依据 TraeWorkAssistant #190 —— BLOCKED 集中在签到链路，
 # 且签到是设备维度，同机多号必然顶掉。

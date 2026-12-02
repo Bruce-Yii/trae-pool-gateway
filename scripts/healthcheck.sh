@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # 只读健康检查。
 #
-# 分工原则（严格执行）：账号状态、积分、模型列表、用量、风控码、请求日志 —— 上游面板全都有，
-# 本脚本**一律不重复实现**，也不解析上游日志。这里只查三件上游不管的事：
-#   1. 服务活着
-#   2. 池子没超限（策略层，不是观测层）
-#   3. 策略没有被改坏
+# 分工原则（严格执行）：账号状态、积分、模型列表、用量、风控码、请求日志 —— 上游面板
+# （http://127.0.0.1:7864/panel/）全都有，本脚本一律不重复实现，也不解析上游日志。
+# 这里只查上游不管的三件事：
+#   1. 进程/端口活着
+#   2. 池子没超限（策略层）
+#   3. 策略没被改坏
 #
-# 退出码：0 正常 / 1 有需要处理的问题
+# 退出码：0 正常 / 1 有问题
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
@@ -21,21 +22,28 @@ hdr "服务"
 if curl -fsS --max-time 5 http://127.0.0.1:7864/healthz >/dev/null 2>&1; then
   ok "/healthz 正常"
 else
-  bad "/healthz 不通 → docker compose logs --tail=50"
+  bad "/healthz 不通"
 fi
 
-if command -v docker >/dev/null 2>&1; then
-  state="$(docker inspect -f '{{.State.Status}}' trae-pool-gateway 2>/dev/null || echo missing)"
-  case "$state" in
-    running) ok "容器 running" ;;
-    missing) bad "容器不存在，先跑 ./scripts/install.sh" ;;
-    *)       bad "容器状态 $state" ;;
-  esac
-  restarts="$(docker inspect -f '{{.RestartCount}}' trae-pool-gateway 2>/dev/null || echo 0)"
-  [ "${restarts:-0}" -gt 5 ] && warn "重启次数偏高：$restarts"
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  state="$(systemctl is-active trae-pool-gateway 2>/dev/null || true)"
+  [ "$state" = "active" ] && ok "systemd active" || bad "systemd 状态：${state:-未知}"
+else
+  if [ -f data/tw2api.pid ] && kill -0 "$(cat data/tw2api.pid)" 2>/dev/null; then
+    ok "进程在跑（nohup pid $(cat data/tw2api.pid)）"
+  else
+    bad "没有 systemd，也没有活着的 pid 文件（容器/WSL 仅验证用）"
+  fi
 fi
 
-hdr "号池规模（策略层检查，不是观测）"
+if command -v ss >/dev/null 2>&1; then
+  ss -ltn 2>/dev/null | grep -q '127\.0\.0\.1:7864' && ok "监听 127.0.0.1:7864" || bad "没监听 127.0.0.1:7864"
+  if ss -ltn 2>/dev/null | grep -E ':7864' | grep -qE '0\.0\.0\.0|\*|\[::\]'; then
+    bad "7864 暴露到全网卡！改 config/policy.jq 的 listen 后重装"
+  fi
+fi
+
+hdr "号池规模（策略层）"
 if [ -d auths ]; then
   n="$(find auths -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
   if [ "$n" -eq 0 ]; then
@@ -61,7 +69,7 @@ fi
 rm -f /tmp/_pg.out
 
 echo
-warn "账号/积分/模型/用量/风控码 → 看上游面板 http://127.0.0.1:7864/ ，本脚本不代劳"
+warn "账号/积分/模型/用量/风控码 → 看上游面板 http://127.0.0.1:7864/panel/ ，本脚本不代劳"
 
 echo
 if [ "$FAIL" -eq 0 ]; then

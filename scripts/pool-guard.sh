@@ -29,21 +29,29 @@ if [ "$bt" -ge 1 ] && [ "$bt" -le 2 ]; then ok "breaker_threshold=$bt"; else bad
 bcm="$(jq -r '.pool.breaker_cooldown_max // ""' config/config.json)"
 [ -n "$bcm" ] && ok "breaker_cooldown_max=$bcm" || warn "breaker_cooldown_max 未设置"
 
-# 3. api_key
+# 3. 监听地址必须只绑回环（上游默认 ":7864" = 全网卡）
+listen="$(jq -r '.listen // ""' config/config.json)"
+case "$listen" in
+  127.0.0.1:*) ok "listen=$listen（仅回环）" ;;
+  "")          bad "config 里没有 listen 字段" ;;
+  *)           bad "listen=$listen —— 必须 127.0.0.1:7864（上游默认 :7864 会暴露到公网）" ;;
+esac
+
+# 4. api_key
 api="$(jq -r '.api_key // ""' config/config.json)"
 if [ -z "$api" ]; then bad "api_key 为空 = 无鉴权"
 elif [ "${#api}" -lt 32 ]; then bad "api_key 太短（${#api}），至少 32 字符"
 elif [ "$api" = "__API_KEY__" ]; then bad "api_key 还是模板占位符"
 else ok "api_key 已设置（${#api} 字符）"; fi
 
-# 4. 号池规模
+# 5. 号池规模
 n=0
 [ -d auths ] && n="$(find auths -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')"
 if [ "$n" -le 10 ]; then ok "号数 $n / 10"
 elif [ "$n" -le 12 ]; then warn "号数 $n 超过建议上限 10"
 else bad "号数 $n 超过硬上限 12，必须收"; fi
 
-# 5. 权限
+# 6. 权限
 if [ -d auths ]; then
   p="$(stat -c '%a' auths 2>/dev/null || echo '')"
   [ "$p" = "700" ] && ok "auths/ 权限 700" || warn "auths/ 权限是 ${p:-未知}，建议 700"
@@ -53,7 +61,7 @@ if [ -f config/config.json ]; then
   [ "$p" = "600" ] && ok "config.json 权限 600" || warn "config.json 权限是 ${p:-未知}，建议 600（里面有 api_key）"
 fi
 
-# 6. 凭证没进 git
+# 7. 凭证没进 git
 # 注意：不能用 `git ls-files --error-unmatch a b c` 判——只要有一个路径未被跟踪就整体非零，
 # 而"未被跟踪"恰恰是正确状态，这个写法会永远返回"通过"（假阴性）。
 if git rev-parse --git-dir >/dev/null 2>&1; then
