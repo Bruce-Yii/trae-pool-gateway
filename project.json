@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "slug": "trae-pool-gateway",
+  "kind": "software",
+  "area": "projects",
+  "status": "active",
+  "summary": "自用级 Trae CN 小号池网关：10 号上限、家宽小主机常开、Tailscale 内网接入、风控止损策略与运维脚本",
+  "createdAt": "2026-12-02 13:14:06",
+  "updatedAt": "2026-12-02 13:14:06",
+  "layout": [
+    "docs",
+    "docs\\decisions",
+    "scripts",
+    "data",
+    "work",
+    "outputs",
+    "src",
+    "tests"
+  ],
+  "entrypoints": {
+    "build": null,
+    "test": null,
+    "run": null
+  },
+  "git": {
+    "initialized": false
+  }
+}
