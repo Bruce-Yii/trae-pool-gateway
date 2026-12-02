@@ -1,0 +1,24 @@
+{
+  "upstream": "misakano7545/traework2api-panel",
+  "tag": "v2026.11.25.1753",
+  "image": "ghcr.io/misakano7545/traework2api-panel:v2026.11.25.1753",
+  "policyFields": [
+    "api_key",
+    "schedule.checkin_enabled",
+    "schedule.keepalive_enabled",
+    "schedule.keepalive_hours",
+    "schedule.balance_refresh_enabled",
+    "schedule.balance_refresh_minutes",
+    "pool.max_in_flight",
+    "pool.breaker_threshold",
+    "pool.breaker_cooldown",
+    "pool.breaker_cooldown_max",
+    "pool.degrade_threshold",
+    "cooldown.soft_rate",
+    "cooldown.soft_rate_max",
+    "session_sticky.ttl"
+  ],
+  "guardSha256": "ad738079db4239754d2e46aef85a835ff315349c0920b527ff8b4bdecf3837e0",
+  "policySha256": "2293eaa5ff7da3cabfcc0fa37006ae1ca66dd018940290ac7cb71aea8cd50da6",
+  "generatedAt": "2026-12-02T06:14:11Z"
+}

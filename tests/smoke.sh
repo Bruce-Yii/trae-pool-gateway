@@ -62,7 +62,17 @@ else
 fi
 
 echo
-echo "── 5. 策略校验 pool-guard"
+echo "── 5. 锁文件一致性 upstream.lock"
+if bash scripts/upstream-sync.sh --check >/tmp/_lock.out 2>&1; then
+  pass "守卫/策略/版本与锁一致"
+else
+  bad "锁不一致（改过守卫或策略却没重建锁）："
+  sed 's/^/      /' /tmp/_lock.out
+fi
+rm -f /tmp/_lock.out
+
+echo
+echo "── 6. 策略校验 pool-guard"
 if [ -d auths ] && [ -n "$(ls -A auths 2>/dev/null)" ]; then
   echo "  SKIP：检测到真实凭证，不在生产环境做破坏性测试"
 else
@@ -85,7 +95,7 @@ else
   bash scripts/pool-guard.sh >/dev/null 2>&1 && bad "号数 14 应失败" || pass "号数超限 → exit 1"
 
   echo
-  echo "── 6. backup"
+  echo "── 7. backup"
   find auths -name 'u*.json' -delete
   if bash scripts/backup.sh >/dev/null 2>&1; then
     OUT="$(ls -1t backups/trae-pool-*.tar.gz 2>/dev/null | head -1)"

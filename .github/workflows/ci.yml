@@ -21,6 +21,9 @@ jobs:
       - name: 复用守卫（不重造上游）
         run: bash scripts/reuse-guard.sh
 
+      - name: 锁文件校验（守卫/策略/版本未被静默改动）
+        run: bash scripts/upstream-sync.sh --check
+
       - name: shellcheck
         run: |
           fail=0

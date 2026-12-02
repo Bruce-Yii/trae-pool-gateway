@@ -17,8 +17,9 @@
 5. **策略用脚本校验，不靠记性**：改配置后跑 `./scripts/pool-guard.sh`。
 6. **不 fork 上游**：不往仓库里放 `config.json` 副本、不复刻上游 compose。策略一律写进 `config/policy.jq`；上游字段改名时要让 install **报错**，不许悄悄兼容。升级先跑 `./scripts/upstream-sync.sh`。
 7. **不重写上游已有的能力**：账号状态、积分、模型列表、用量、请求日志都在上游面板里，别再写一遍解析逻辑（`healthcheck.sh` 只查服务/池子/策略三件事）。
-8. **复用纪律是硬检查，不是口号**：`scripts/reuse-guard.sh` 六条规则 + CI 强制执行，`install.sh` 启动前会跑，不过就拒绝启动。**不允许为了让检查通过而改守卫本身**；确实要放宽某条，必须同时改 `docs/04-risk.md` 并说明为什么那不是偷懒。
+8. **复用纪律是硬检查，不是口号**：`scripts/reuse-guard.sh` **十条规则** + `upstream.lock` 自校验，在 `install.sh`、pre-push、CI 三处阻断。**不允许为了让检查通过而改守卫本身**；确实要放宽某条，必须同时改 `docs/04-risk.md` 并说明为什么那不是偷懒。
 9. **任何"观测类"功能先问上游**：要加用量看板、告警、账号健康度之前，先确认上游面板/接口是否已有；有就指路，不实现。
+10. **改了守卫或策略必须重建锁**：`scripts/reuse-guard.sh` 或 `config/policy.jq` 任何改动后，跑 `./scripts/upstream-sync.sh --write` 生成新的 `upstream.lock` 并一起提交。锁的意义是让"悄悄放宽规则"这件事必须在 diff 里显形。
 
 ## 本项目的坑
 

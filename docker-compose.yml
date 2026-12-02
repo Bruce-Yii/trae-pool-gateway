@@ -1,11 +1,12 @@
-# 本文件和上游 docker-compose.yml 的差异**只有三处**（其余保持一致）：
+# 本文件和上游 docker-compose.yml 的差异**只有四处**（其余保持一致）：
 #   1. image: 用 GHCR 预构建镜像（上游用 build: .，我们不在本地编译）
-#   2. ports: 绑 127.0.0.1（上游绑 0.0.0.0，公网上能直接摸到面板）
-#   3. container_name + logging: 固定名字给 healthcheck 用，日志限制大小
+#   2. image 引用走 ${TW2API_IMAGE}：部署后由 install.sh 钉成 @sha256: 不可变引用
+#   3. ports: 绑 127.0.0.1（上游绑 0.0.0.0，公网上能直接摸到面板）
+#   4. container_name + logging: 固定名字给 healthcheck 用，日志限制大小
 # 差异是否被上游改动覆盖，用 ./scripts/upstream-sync.sh 第 3 节核对。
 services:
   tw2api:
-    image: ghcr.io/misakano7545/traework2api-panel:${TW2API_TAG:-latest}
+    image: ${TW2API_IMAGE:?TW2API_IMAGE 未设置：先 cp .env.example .env 或跑 install.sh}
     container_name: trae-pool-gateway
     restart: unless-stopped
     environment:
