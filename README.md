@@ -50,6 +50,44 @@
 
 ---
 
+## 把上游当 SDK（本仓库的设计原则）
+
+协议逆向、账号调度、续期、协议转换都由上游 `traework2api-panel` 提供，**本仓库一行协议代码都没有**。这条线不是省事，是刻意的：
+
+| 上游提供（当 SDK 用，不重写） | 本仓库提供（上游没有的） |
+|---|---|
+| Trae 协议、OAuth、ExchangeToken | 部署形态（家宽/服务器/笔记本） |
+| 号池调度、冷却、会话粘性 | 策略（10 号上限、签到关、熔断阈值） |
+| OpenAI / Anthropic 协议转换 | 网络与安全（Tailscale、只绑回环、防火墙） |
+| 面板、用量、积分 | 运维（备份、自检、runbook） |
+| `config.example.json` | `config/policy.jq` 覆盖层 |
+
+具体纪律三条：
+
+1. **不复制 schema**。配置 = `上游 config.example.json` + `config/policy.jq` 补丁，由 `install.sh` 现场生成。上游加字段会自动带过来；上游删/改字段，补丁会**报错**而不是悄悄写进一个死配置。
+2. **不复制 compose**。只保留三处有意差异（GHCR 镜像、绑回环、容器名+日志），`scripts/upstream-sync.sh` 会打出和上游的完整 diff。
+3. **升级先跑契约检查**。`upstream-sync.sh` → 改 `.env` 的 tag → `install.sh`。字段不在了会直接失败。
+
+上游版本钉在 `.env` 的 `TW2API_TAG`，不用 `latest`。
+
+---
+
+## 三种部署形态
+
+同一套脚本，三种机位，差别只在"机器放哪、网络怎么走"：
+
+| 形态 | 文档 | 常开 | 出口 IP | 成本 | 适合 |
+|---|---|---|---|---|---|
+| **家宽小主机**（默认） | [`docs/02-deploy.md`](docs/02-deploy.md) | 是 | 真住宅 | 5~10 元/月 | 大多数情况 |
+| **云服务器** | [`docs/02a-deploy-server.md`](docs/02a-deploy-server.md) | 是 | 机房网段 | 70~110 元/月 | 家里没条件、不能断 |
+| **笔记本** | [`docs/02b-deploy-laptop.md`](docs/02b-deploy-laptop.md) | 否 | 随网络漂移 | 0 | 验证、外出 |
+
+通用步骤（装依赖 → `install.sh` → 组网 → 加号 → 客户端 → 验收）三份文档一致，差异都写在各自文件里。
+
+> 原则：**常开的机器固定在家里，随身设备只当客户端。** 笔记本当节点、人到处跑，是风控上最差的形态。
+
+---
+
 ## 快速开始
 
 前提：一台能 24h 开着的 Linux 小主机（Debian/Ubuntu），装了 Docker，家里宽带。
@@ -94,11 +132,13 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 ## 目录
 
 ```
-├── config/config.json.template   # 策略化配置模板（install.sh 生成正式 config.json）
-├── docker-compose.yml            # 上游镜像 + 只绑 127.0.0.1
+├── config/policy.jq              # 策略补丁：在上游 config.example.json 之上加规则
+├── docker-compose.yml            # 上游镜像 + 只绑 127.0.0.1（与上游差异仅 3 处）
 ├── docs/
 │   ├── 01-architecture.md        # 选型理由与数据流
-│   ├── 02-deploy.md              # 从裸机到可用
+│   ├── 02-deploy.md              # 从裸机到可用（通用步骤）
+│   ├── 02a-deploy-server.md      # 云服务器场景：安全组、异地备份、机房 IP 风险
+│   ├── 02b-deploy-laptop.md      # 笔记本场景：不休眠、网络漂移、何时不该用
 │   ├── 03-accounts.md            # 账号上架 / 轮换 / 库存纪律
 │   ├── 04-risk.md                # 风险边界、止损线、为什么不反检测
 │   └── 05-runbook.md             # 日常巡检与故障处理
@@ -108,6 +148,7 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── harden.sh                 # 防火墙（先放行 SSH，再启用）
 │   ├── healthcheck.sh            # 健康 + 号池纪律检查
 │   ├── pool-guard.sh             # 号池上限与策略不变量校验（CI 可跑）
+│   ├── upstream-sync.sh          # 上游契约检查：字段是否还在、compose 差在哪
 │   └── backup.sh                 # auths/data/config 打包，保留 14 份
 ├── tests/smoke.sh                # 仓库自检：语法 + pool-guard 通过与失败路径
 └── UPSTREAM.md                   # 上游版本钉扎与替换方案

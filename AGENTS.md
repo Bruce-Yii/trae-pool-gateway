@@ -15,6 +15,8 @@
 3. **号池上限不能调高**：`scripts/pool-guard.sh` 里的 10/12 是策略，不是默认值。真要改，先改 `docs/04-risk.md` 的论证。
 4. **签到保持关闭**：除非有新的实测证据推翻 issue #190 的结论，否则 `schedule.checkin_enabled` 必须是 `false`。
 5. **策略用脚本校验，不靠记性**：改配置后跑 `./scripts/pool-guard.sh`。
+6. **不 fork 上游**：不往仓库里放 `config.json` 副本、不复刻上游 compose。策略一律写进 `config/policy.jq`；上游字段改名时要让 install **报错**，不许悄悄兼容。升级先跑 `./scripts/upstream-sync.sh`。
+7. **不重写上游已有的能力**：账号状态、积分、模型列表、用量、请求日志都在上游面板里，别再写一遍解析逻辑（`healthcheck.sh` 只查服务/池子/策略三件事）。
 
 ## 本项目的坑
 

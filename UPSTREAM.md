@@ -48,6 +48,32 @@
 | `jlcodes99/cockpit-tools` | 只做账号管理不出 API，且**无开源许可证**（保留所有权利），不能当依赖 |
 | `magpie` + trae 插件 | 社区包自己标 Experimental，README 写明 CN 未在真号跑过 |
 
+## SDK 使用纪律
+
+本仓库把上游当依赖包用，规则如下：
+
+1. **只消费上游发布的产物**，不消费它的源码：
+   - 镜像：`ghcr.io/misakano7545/traework2api-panel:<tag>`（`.env` 的 `TW2API_TAG`）
+   - 配置模板：`raw.githubusercontent.com/.../<tag>/config.example.json`（install.sh 现场拉取）
+   - 参考 compose：`.../<tag>/docker-compose.yml`（upstream-sync.sh 拉来对 diff）
+
+2. **不 fork schema**。没有任何 `config.json` 副本进仓库；策略全部走 `config/policy.jq`。
+   补丁里的每个字段都要求在上游存在，否则 `jq` 直接报错——这样上游改字段名时，是 **install 失败**，不是"跑起来了但策略没生效"。
+
+3. **不 fork compose**。保留三处有意差异（GHCR 镜像 / 绑回环 / 容器名+日志），其余照抄上游语义。
+
+4. **升级三步**：
+   ```bash
+   ./scripts/upstream-sync.sh      # 契约没变才继续
+   # 改 .env 的 TW2API_TAG
+   ./scripts/install.sh            # 重新生成 config 并重启
+   ```
+
+5. **上游 schema 变了怎么办**：
+   - `upstream-sync.sh` 报缺字段 → 改 `config/policy.jq` 的路径
+   - 更新 `tests/fixtures/config.example.json` 快照
+   - `./tests/smoke.sh` 通过后再升级
+
 ## 升级流程
 
 1. 看 release notes，确认没有破坏性配置变更（`config.example.json` 字段是否新增/改名）。

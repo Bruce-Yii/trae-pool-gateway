@@ -1,6 +1,6 @@
 {
   "listen": ":7864",
-  "api_key": "__API_KEY__",
+  "api_key": "",
   "auth_dir": "./auths",
   "state_file": "./data/state.json",
   "default_model": "glm-5.2",
@@ -11,11 +11,11 @@
   },
   "schedule": {
     "checkin_hours": [9],
-    "keepalive_hours": [4],
-    "checkin_enabled": false,
+    "keepalive_hours": [3],
+    "checkin_enabled": true,
     "keepalive_enabled": true,
     "balance_refresh_enabled": true,
-    "balance_refresh_minutes": 15
+    "balance_refresh_minutes": 5
   },
   "upstream": {
     "timeout_seconds": 120,
@@ -32,11 +32,11 @@
     "max_function": "chat_v3"
   },
   "pool": {
-    "max_in_flight": 2,
-    "breaker_threshold": 2,
-    "breaker_cooldown": "30m",
-    "breaker_cooldown_max": "4h",
-    "degrade_threshold": 3,
+    "max_in_flight": 3,
+    "breaker_threshold": 3,
+    "breaker_cooldown": "10m",
+    "breaker_cooldown_max": "2h",
+    "degrade_threshold": 5,
     "degrade_cooldown": "10m",
     "degrade_cooldown_max": "2h",
     "idle_weight_per_hour": 0.5,
@@ -45,7 +45,7 @@
   },
   "session_sticky": {
     "enabled": true,
-    "ttl": "20m",
+    "ttl": "30m",
     "gc_interval": "5m"
   },
   "prompt": {

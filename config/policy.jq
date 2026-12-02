@@ -1,0 +1,44 @@
+# 策略覆盖层：在上游 config.example.json 之上打补丁。
+# 用法：jq --arg api_key "$KEY" -f config/policy.jq upstream-config.json > config/config.json
+#
+# 设计原则（把上游当 SDK）：
+#   1. 不复制上游 schema —— 以上游发布的 config.example.json 为唯一真相，
+#      上游新增字段自动带过来，我们只覆盖策略相关的几个 key。
+#   2. 要覆盖的 key 必须在上游存在；不存在就报错，而不是悄悄新增一个死配置。
+#      这样上游改字段名时 install 会立刻失败，而不是"看起来跑起来了但策略没生效"。
+
+def req($p):
+  if getpath($p) == null
+  then error("上游配置缺少字段 \($p | join("."))，可能 schema 变了。先跑 scripts/upstream-sync.sh 看差异")
+  else . end;
+
+def setv($p; $v): req($p) | setpath($p; $v);
+
+# 鉴权：install.sh 生成后注入
+setv(["api_key"]; $api_key)
+
+# 签到：必须关。依据 TraeWorkAssistant #190 —— BLOCKED 集中在签到链路，
+# 且签到是设备维度，同机多号必然顶掉。
+| setv(["schedule", "checkin_enabled"]; false)
+
+# 保活：只刷 token，不做签到
+| setv(["schedule", "keepalive_enabled"]; true)
+| setv(["schedule", "keepalive_hours"]; [4])
+
+# 余额刷新放慢，减少上游请求密度
+| setv(["schedule", "balance_refresh_enabled"]; true)
+| setv(["schedule", "balance_refresh_minutes"]; 15)
+
+# 池：低并发 + 早熔断。依据 #206 —— 一个模型的 429 会被记成账号级冷却
+| setv(["pool", "max_in_flight"]; 2)
+| setv(["pool", "breaker_threshold"]; 2)
+| setv(["pool", "breaker_cooldown"]; "30m")
+| setv(["pool", "breaker_cooldown_max"]; "4h")
+| setv(["pool", "degrade_threshold"]; 3)
+
+# 限流冷却：命中就停久一点，不做快速换号重试
+| setv(["cooldown", "soft_rate"]; "60s")
+| setv(["cooldown", "soft_rate_max"]; "2h")
+
+# 会话粘性短一点，避免单个号被长会话吃满
+| setv(["session_sticky", "ttl"]; "20m")
