@@ -101,7 +101,7 @@ else
 fi
 
 hdr "7. 仓库内不得出现实现语言（只允许胶水层）"
-ALLOWED_RE='\.(sh|jq|ya?ml|md|json|lock|example|service)$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
+ALLOWED_RE='\.(sh|py|jq|ya?ml|md|json|lock|example|service)$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
 violations="$(git ls-files 2>/dev/null | grep -vE "$ALLOWED_RE" || true)"
 if [ -n "$violations" ]; then
   bad "出现非胶水文件（等于开始自研实现）："

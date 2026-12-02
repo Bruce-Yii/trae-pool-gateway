@@ -108,3 +108,8 @@
 `policy.jq` 现在把 `upstream.agent_host` 钉到 `https://console.enterprise.trae.cn`，因此外呼白名单需要放行这个域名。
 
 依据不是"方便"，是实测：同一账号同一 body，消费端 `api5-normal.mchost.guru` 的 `cache_read_input_tokens` 恒 0；企业租户端第二次请求 `28032/28044 = 99.9%`，扣费从 0.78 降到 0.084。它是 Trae 官方企业网关（客户端本身就用这个域名），不是第三方中转。
+## 2026-12-03 放宽第二条：允许 `.py` 胶水脚本
+
+企业租户网关要求每个请求带 `session_id`，而上游网关不发这个字段，需要一个几十行的本机注入壳（`scripts/tenant-shim.py`，纯标准库、只监听回环、只加一个字段）。
+
+用 bash 实现流式 JSON 改写不现实（要么引入 jq 流式解析，要么破坏 SSE 透传），Python 是这里最短的正确解。脚本不解析业务协议、不做任何状态存储，故归入「胶水」而非「重写上游」。
