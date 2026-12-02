@@ -181,14 +181,22 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 ├── config/policy.jq              # 策略补丁：在上游 config.example.json 之上加规则
 ├── deploy/trae-pool-gateway.service  # systemd 单元（非 root、ProtectSystem=strict）
 ├── docs/
+│   ├── README.md                 # 文档索引（按读者分组）
 │   ├── 01-architecture.md        # 选型理由与数据流
-│   ├── 02-deploy.md              # 从裸机到可用（二进制 + systemd，已实测）
-│   ├── 02a-deploy-server.md      # 云服务器场景：安全组、异地备份、机房 IP 风险
-│   ├── 02b-deploy-laptop.md      # 笔记本场景：不休眠、网络漂移、何时不该用
+│   ├── 02-deploy.md              # 从裸机到可用（二进制 + systemd）
+│   ├── 02a-deploy-server.md      # 云服务器：安全组、异地备份、企业号完整流程
+│   ├── 02b-deploy-laptop.md      # 笔记本 / WSL：休眠与网络漂移
+│   ├── 02c-deploy-mac.md         # Mac mini：源码构建 + launchd，不需要虚拟机
 │   ├── 03-accounts.md            # 账号上架 / 轮换 / 库存纪律
-│   ├── 06-enterprise-accounts.md # 企业/团队版：桌面端导出凭证 + 关闭 ug 探测（实测可用）
-│   ├── 04-risk.md                # 风险边界、止损线、为什么不反检测
-│   └── 05-runbook.md             # 日常巡检与故障处理
+│   ├── 04-risk.md                # 风险边界、止损线、白名单放宽论证
+│   ├── 05-runbook.md             # 日常巡检、故障分级 P1~P5、恢复与升级
+│   ├── 06-enterprise-accounts.md # 企业版：凭证、批量登录、企业网关与缓存
+│   ├── 07-local-operation.md     # 本机运行：端点、启停、自检、端口变量
+│   ├── 08-thinking-effort.md     # 思考强度：客户端可调、反代不可调的原因
+│   ├── 09-publish-checklist.md   # 共享/公开前的凭证审计与边界
+│   ├── 10-clients.md             # 客户端接入（OpenAI/Anthropic/Codex/Cherry/DSH）
+│   ├── 11-troubleshooting.md     # 排障手册（按报错码与现象索引）
+│   └── decisions/README.md       # 决策记录索引
 ├── scripts/
 │   ├── install.sh                # 初始化 + 起服务
 │   ├── expose-tailnet.sh         # tailscale serve，不开公网端口
@@ -196,7 +204,12 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── healthcheck.sh            # 健康 + 号池纪律检查
 │   ├── pool-guard.sh             # 号池上限与策略不变量校验（CI 可跑）
 │   ├── upstream-sync.sh          # 上游契约检查 + upstream.lock 重建/校验
-│   ├── reuse-guard.sh            # 复用守卫：六条硬规则，违反即失败
+│   ├── reuse-guard.sh            # 复用守卫：十条硬规则，违反即失败
+│   ├── apply-policy.sh           # 面板改写配置后回滚策略
+│   ├── tenant-shim.py            # 企业网关 session_id 注入壳（7865）
+│   ├── start-all.sh              # 本机一键启动（网关 + 壳 + 用量快照）
+│   ├── snapshot-usage.sh         # 每 10 分钟把用量落盘
+│   ├── build-from-source.sh      # macOS 从源码构建（上游无 darwin 包）
 │   └── backup.sh                 # auths/data/config 打包，保留 14 份
 ├── tests/smoke.sh                # 仓库自检：语法 + pool-guard 通过与失败路径
 └── UPSTREAM.md                   # 上游版本钉扎与替换方案
@@ -208,5 +221,7 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 
 ## 状态
 
-- 2026-12-02：方案定稿、仓库初始化。**尚未在真机上跑过首轮验证**，`docs/02-deploy.md` 末尾有验收清单。
+- 2026-12-02：方案定稿、仓库初始化。
+- 2026-12-03：**WSL 真机跑通**——10 个企业号、缓存命中 99.9%、场景矩阵 9/9、smoke 全绿。
+  服务器 / Mac 的安装路径已实现但未在对应真机验证，步骤见 `docs/02a`、`docs/02c`。
 - 上游依赖：`misakano7545/traework2api-panel` 的 Release 二进制（v2026.11.25.1753，sha256 钉在 `upstream.lock`），详见 `UPSTREAM.md`。

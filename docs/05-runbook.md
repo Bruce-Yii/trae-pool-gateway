@@ -35,7 +35,7 @@ cron 建议：
 
 ```bash
 # 1. 先停，不要继续压
-sudo systemctl stop trae-pool-gateway
+sudo systemctl stop trae-tenant-shim trae-pool-gateway
 
 # 2. 看有多少号被点名
 ./scripts/healthcheck.sh        # 403 计数
@@ -80,19 +80,20 @@ mkdir -p auths/_dead && mv auths/<account>.json auths/_dead/
 # 4. ./scripts/pool-guard.sh
 ```
 
-## P4 容器挂了
+## P4 服务起不来
 
 ```bash
-systemctl status trae-pool-gateway --no-pager
+systemctl status trae-pool-gateway trae-tenant-shim --no-pager
 sudo journalctl -u trae-pool-gateway -n 100 --no-pager
-sudo systemctl start trae-pool-gateway
+sudo systemctl start trae-pool-gateway trae-tenant-shim
 
-# 还是起不来 → 回滚上一个镜像版本
-# 改 .env 的 TW2API_TAG 为旧版本号
-# 改 .env 的 TW2API_VERSION 后重装\n./scripts/install.sh
+# 还是起不来 → 看启动日志
+tail -50 data/tw2api.log
+# 二进制坏了 → 重新装（会重新校验 sha256）
+sudo ./scripts/install.sh
 ```
 
-`auths/` 在宿主机上，容器怎么重建都不会丢凭证。
+`auths/` 在安装目录里，重装不会动它（install.sh 保留已存在配置与凭证）。
 
 ## P5 api_key 泄露
 
@@ -101,7 +102,7 @@ sudo systemctl start trae-pool-gateway
 NEW=$(openssl rand -hex 24)
 jq --arg k "$NEW" '.api_key = $k' config/config.json > /tmp/c.json && mv /tmp/c.json config/config.json
 chmod 600 config/config.json
-sudo systemctl restart trae-pool-gateway
+sudo systemctl restart trae-pool-gateway trae-tenant-shim
 # 2. 把新 Key 发给成员，旧的立即作废
 ```
 
@@ -109,13 +110,13 @@ sudo systemctl restart trae-pool-gateway
 
 ```bash
 # 从备份还原（先停服务）
-sudo systemctl stop trae-pool-gateway
+sudo systemctl stop trae-tenant-shim trae-pool-gateway
 mkdir -p /tmp/restore && tar xzf backups/trae-pool-<时间戳>.tar.gz -C /tmp/restore
 # 核对 /tmp/restore/auths 的号数、config/config.json 的 api_key
 cp -a /tmp/restore/auths/. auths/
 cp /tmp/restore/config/config.json config/config.json
 chmod 700 auths && chmod 600 config/config.json
-sudo systemctl start trae-pool-gateway
+sudo systemctl start trae-pool-gateway trae-tenant-shim
 ./scripts/healthcheck.sh
 ```
 
@@ -125,13 +126,13 @@ sudo systemctl start trae-pool-gateway
 # 1. 看 release notes，确认 config 字段没变
 # 2. 备份
 ./scripts/backup.sh
-# 3. 改 .env 的 TW2API_TAG 到具体版本
-# 改 .env 的 TW2API_VERSION 后重装\n./scripts/install.sh
+# 3. 改 .env 的 TW2API_VERSION 后重装（会按新版本重新校验哈希）
+sudo ./scripts/install.sh
 # 4. 验收
 ./scripts/healthcheck.sh && ./scripts/pool-guard.sh
 ```
 
-失败就改回旧 tag 重跑第 3 步。
+失败就改回旧版本号重跑第 3 步；`upstream.lock` 里钉的是当前版本的哈希，换版本要先跑 `./scripts/upstream-sync.sh --write`。
 
 ## 退出（什么时候该收手）
 
