@@ -180,6 +180,7 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── 02a-deploy-server.md      # 云服务器场景：安全组、异地备份、机房 IP 风险
 │   ├── 02b-deploy-laptop.md      # 笔记本场景：不休眠、网络漂移、何时不该用
 │   ├── 03-accounts.md            # 账号上架 / 轮换 / 库存纪律
+│   ├── 06-enterprise-accounts.md # 企业/团队版：桌面端导出凭证 + 关闭 ug 探测（实测可用）
 │   ├── 04-risk.md                # 风险边界、止损线、为什么不反检测
 │   └── 05-runbook.md             # 日常巡检与故障处理
 ├── scripts/
