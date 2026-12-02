@@ -24,21 +24,19 @@
 | 06 | [企业 / 团队版](06-enterprise-accounts.md) | 企业号凭证、关闭 ug 探测、批量登录、缓存网关 |
 | 07 | [本机运行](07-local-operation.md) | Windows + WSL 日常操作：端点、启停、自检、端口变量 |
 | 08 | [思考强度](08-thinking-effort.md) | 客户端能调 / 反代不能调的原因（协议 + 加密实证） |
-| 09 | [公开前检查](09-publish-checklist.md) | 共享方式对比、凭证审计命令、队友使用流程 |
 | 10 | [客户端接入](10-clients.md) | OpenAI / Anthropic / Codex / Cherry / Cline / DSH 的具体填法 |
 | 11 | [排障手册](11-troubleshooting.md) | 症状 → 原因 → 处置，按报错码索引 |
 
 根目录另有：
 
 - [`README.md`](../README.md) —— 项目定位、架构、快速开始
-- [`SECURITY.md`](../SECURITY.md) —— 凭证纪律与部署禁忌
 - [`UPSTREAM.md`](../UPSTREAM.md) —— 上游版本钉扎与替换方案
 - [`AGENTS.md`](../AGENTS.md) —— 给 AI 协作者的硬约束（人类读者可跳过）
 
 ## 两个必须记住的事实
 
 1. **端口**：`7864` 是网关本体（面板 + 内部），`7865` 是给客户端用的注入壳入口。
-   企业号**必须用 7865**，否则上游返回 `4001 param is invalid`。
+   企业号必须用 7865，否则上游返回 `4001 param is invalid`。
 2. **模型名**：用 `GET /v1/models` 返回的 id（带 `cn:` 前缀），不要手写消费池的小写名。
 
 ## 文档维护规则

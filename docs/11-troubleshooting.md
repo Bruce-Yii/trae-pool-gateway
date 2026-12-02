@@ -142,5 +142,3 @@ tail -50 data/tenant-shim.log        # 壳日志
 bash scripts/healthcheck.sh > /tmp/hc.txt 2>&1
 jq -c '.agent_host, .listen' config/config.json
 ```
-
-**不要**把 `auths/*.json` 或完整 token 贴到 issue/群里。

@@ -125,8 +125,8 @@ curl -s http://127.0.0.1:7865/v1/chat/completions \
 
 ## 给多人用
 
-Key 只有一个，拿到就能看面板、删号、改配置。所以：
+上游只有一个 `api_key`（源码里没有多 Key 机制），所以所有使用者共用同一个 Key。
 
-- 走 tailnet，不开公网
-- 每人一个 tailnet 设备，不要共享同一个 Key 给外部
-- 需要真·多 Key 时，见 [`09-publish-checklist.md`](09-publish-checklist.md) 与上游限制（上游只支持单 Key）
+- 走 tailnet，不开公网端口
+- 每个使用者装自己的 tailscale 设备
+- 面板地址只给管理员
