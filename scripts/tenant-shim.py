@@ -34,6 +34,16 @@ CHUNK = 64 * 1024
 # 积分 → 元 换算（企业版：每席位 500 积分 = 40 元）
 CREDIT_TO_YUAN = 0.08
 
+
+def panel_api_key():
+    """读本机 config/config.json 的 api_key，用于面板免登录。读不到返回空。"""
+    try:
+        cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "config.json")
+        with open(os.path.abspath(cfg_path), encoding="utf-8") as fh:
+            return json.load(fh).get("api_key", "") or ""
+    except Exception:
+        return ""
+
 # 注入到面板 app.js 末尾的补丁：把额度列与合计卡从积分改成元。
 # 用「包一层原函数」的方式，不改上游代码本身；上游函数改名则补丁自动失效（回退显示积分）。
 PANEL_PATCH = """
@@ -71,6 +81,19 @@ PANEL_PATCH = """
   });
 })();
 """ % CREDIT_TO_YUAN
+
+# 免登录补丁：把 key 写进 localStorage，面板就不会弹密钥门。
+# 只在 Key 非空时注入；写入失败（浏览器禁存储）时静默回退到手动输入。
+AUTOLOGIN_PATCH = """
+/* ---- trae-pool-gateway: 面板免登录 ---- */
+(function () {
+  try {
+    var KEY = %s;
+    if (!KEY) return;
+    localStorage.setItem('tw2a_key', KEY);
+  } catch (e) {}
+})();
+"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -182,7 +205,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             text = body.decode("utf-8", "ignore")
-            patched = text + "\n" + PANEL_PATCH
+            key = panel_api_key()
+            auto = (AUTOLOGIN_PATCH % json.dumps(key)) if key else ""
+            patched = text + "\n" + auto + "\n" + PANEL_PATCH
             out = patched.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript; charset=utf-8")
