@@ -25,14 +25,21 @@ else
   bad "/healthz 不通"
 fi
 
+ALIVE=0
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   state="$(systemctl is-active trae-pool-gateway 2>/dev/null || true)"
-  [ "$state" = "active" ] && ok "systemd active" || bad "systemd 状态：${state:-未知}"
-else
+  if [ "$state" = "active" ]; then
+    ok "systemd active"
+    ALIVE=1
+  fi
+fi
+if [ "$ALIVE" -eq 0 ]; then
   if [ -f data/tw2api.pid ] && kill -0 "$(cat data/tw2api.pid)" 2>/dev/null; then
     ok "进程在跑（nohup pid $(cat data/tw2api.pid)）"
+    ALIVE=1
+    warn "nohup 模式：重启不恢复、不开机自启，正式使用请用 sudo 重装为 systemd"
   else
-    bad "没有 systemd，也没有活着的 pid 文件（容器/WSL 仅验证用）"
+    bad "进程没在跑（systemd inactive 且无活的 pid 文件）"
   fi
 fi
 
@@ -47,7 +54,7 @@ hdr "号池规模（策略层）"
 if [ -d auths ]; then
   n="$(find auths -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
   if [ "$n" -eq 0 ]; then
-    bad "池子是空的（auths/ 下没有凭证）"
+    warn "池子是空的（正常：刚装完还没加号；按 docs/03-accounts.md 一个一个加）"
   elif [ "$n" -gt 12 ]; then
     bad "号数 $n 超过硬上限 12"
   elif [ "$n" -gt 10 ]; then

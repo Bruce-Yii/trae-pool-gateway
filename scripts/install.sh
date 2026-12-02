@@ -95,18 +95,35 @@ INSTALL_DIR="$(pwd)"
 RUN_USER="${SUDO_USER:-$(id -un)}"
 RUN_GROUP="$(id -gn "$RUN_USER" 2>/dev/null || id -gn)"
 
+# 判定能否装系统服务：有 systemd + 有 root 或免密 sudo
+SUDO=""
+CAN_SYSTEMD=0
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    CAN_SYSTEMD=1
+  elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    CAN_SYSTEMD=1; SUDO="sudo"
+  else
+    warn "本机有 systemd，但当前用户没有免密 sudo，无法安装系统服务"
+  fi
+else
+  warn "本机没有 systemd（容器 / WSL 未开 systemd？）"
+fi
+
+if [ "$CAN_SYSTEMD" -eq 1 ]; then
   say "安装 systemd 服务"
   sed -e "s#__DIR__#${INSTALL_DIR}#g" \
       -e "s#__USER__#${RUN_USER}#g" \
       -e "s#__GROUP__#${RUN_GROUP}#g" \
-      deploy/trae-pool-gateway.service > /etc/systemd/system/trae-pool-gateway.service
-  chown -R "$RUN_USER:$RUN_GROUP" auths data config backups app 2>/dev/null || true
-  systemctl daemon-reload
-  systemctl enable --now trae-pool-gateway
+      deploy/trae-pool-gateway.service \
+    | $SUDO tee /etc/systemd/system/trae-pool-gateway.service >/dev/null
+  $SUDO chown -R "$RUN_USER:$RUN_GROUP" auths data config backups app 2>/dev/null || true
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable --now trae-pool-gateway
   STARTED_BY="systemd"
 else
-  warn "本机没有 systemd（容器/WSL？）——用 nohup 临时起，仅用于验证，不要当生产"
+  warn "降级为 nohup 前台进程：仅用于验证，重启不自动恢复、不随开机启动"
+  warn "要正式常驻，请用 root 或免密 sudo 重新执行：sudo ./scripts/install.sh"
   chown -R "$RUN_USER:$RUN_GROUP" auths data config backups app 2>/dev/null || true
   if [ -f data/tw2api.pid ] && kill -0 "$(cat data/tw2api.pid)" 2>/dev/null; then
     kill "$(cat data/tw2api.pid)" || true
