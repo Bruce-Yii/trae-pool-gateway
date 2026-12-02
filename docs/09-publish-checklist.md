@@ -49,7 +49,7 @@ bash scripts/reuse-guard.sh
 
 | 文件 | 作用 | 状态 |
 |---|---|---|
-| `LICENSE` | MIT，并注明衍生自上游 MIT 项目 | ✅ |
+| `LICENSE.md` | MIT，并注明衍生自上游 MIT 项目 | ✅ |
 | `SECURITY.md` | 声明不含凭证、部署禁忌、报告方式 | ✅ |
 | `README.md` 顶部边界声明 | 说明"自用、不对外分发 Key、不分发额度" | ✅ |
 | `.gitignore` | 覆盖 auths/data/.env/work | ✅ |
