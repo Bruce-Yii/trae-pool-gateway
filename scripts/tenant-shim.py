@@ -30,6 +30,36 @@ MAX_BODY = 64 * 1024 * 1024
 PASS_HEADERS = {"authorization", "x-api-key", "content-type", "accept", "user-agent",
                 "anthropic-version", "anthropic-beta", "openai-beta"}
 CHUNK = 64 * 1024
+
+# 消费池小写名 → 企业池大写名
+# 为什么需要：企业网关用错名录时仍会转发，但不分配前缀缓存，
+# 实测同样 token 量成本差 8 倍（deepseek-v4.1-flash 33.95 元 vs DeepSeek-V4.1-Flash-1017 4.2 元）。
+# 这里做一次兜底映射，客户端配错名也不会烧钱。
+MODEL_ALIAS = {
+    "cn:deepseek-v4.1-flash": "cn:DeepSeek-V4.1-Flash",
+    "cn:deepseek-v4.1-flash-1017": "cn:DeepSeek-V4.1-Flash-1017",
+    "cn:deepseek-v4-pro": "cn:DeepSeek-V4-Pro-Official",
+    "cn:doubao-seed-2.1-pro": "cn:Doubao-Seed-2.1-pro",
+    "cn:doubao-seed-2.1-turbo": "cn:Doubao-Seed-2.1-turbo",
+    "cn:kimi-k3.1-pro": "cn:kimi-k3.1-pro",
+    "cn:glm-5.3": "cn:glm-5.3",
+    "cn:glm-5.3-flash": "cn:glm-5.3-flash",
+    "cn:minimax-m3.1-flash": "cn:minimax-m3.1-flash",
+    "cn:step-5-preview": "cn:step-5-preview",
+}
+
+
+def normalize_model(obj):
+    """把请求体里的消费池模型名换成企业池名。返回 (obj, 是否改动)。"""
+    if not isinstance(obj, dict):
+        return obj, False
+    changed = False
+    for k in ("model", "config_name"):
+        v = obj.get(k)
+        if isinstance(v, str) and v in MODEL_ALIAS:
+            obj[k] = MODEL_ALIAS[v]
+            changed = True
+    return obj, changed
 # 面板代理（独立进程，改面板不影响本进程）
 PANEL_HOST = "127.0.0.1"
 PANEL_PORT = int(os.environ.get("TW2API_PANEL_PORT", "7866"))
@@ -60,9 +90,18 @@ class Handler(BaseHTTPRequestHandler):
         if body and "json" in ctype.lower():
             try:
                 obj = json.loads(body)
-                if isinstance(obj, dict) and not obj.get("session_id"):
-                    obj["session_id"] = str(uuid.uuid4())
-                    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                if isinstance(obj, dict):
+                    touched = False
+                    obj, changed = normalize_model(obj)
+                    if changed:
+                        touched = True
+                        sys.stderr.write(
+                            f"[tenant-shim] model alias -> {obj.get('model')}\n")
+                    if not obj.get("session_id"):
+                        obj["session_id"] = str(uuid.uuid4())
+                        touched = True
+                    if touched:
+                        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             except Exception as exc:  # 非 JSON 原样转发
                 sys.stderr.write(f"[tenant-shim] body parse skipped: {exc}\n")
 
