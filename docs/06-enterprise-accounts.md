@@ -172,3 +172,21 @@ node work/relogin-due.js --csv accounts.csv --cycle 13 --max 20
 - `batch-login.js` 登录后解析回调里的 `userInfo.PrivacyMode`，不是 `true` 就**拒绝写 auths**（除非显式 `--allow-privacy-off`，不建议）
 - `pool-guard.sh` 逐号检查 `auths/*.json` 的 `account.privacyMode`：为 `false` 直接判策略不通过；老文件没记录会给警告，重登一次补上
 - 客户端/网关都改不了这个设置，只有企业管理员在 `console.enterprise.trae.cn` 能切换
+## 企业网关 + 缓存（2026-12-03 实测）
+
+**结论：企业号的缓存只挂在企业租户网关 `console.enterprise.trae.cn` 上，消费端 `api5-normal.mchost.guru` 恒 0%。**
+
+实测（同一账号、同一 body、28k prompt）：
+
+| 入口 | 第二次 cache_read | 扣费 |
+|---|---|---|
+| 消费端 | 0 | 0.78 |
+| 企业租户端 | 28032 / 28044（99.9%） | 0.084 |
+
+落地需要三件事：
+
+1. `upstream.agent_host = "https://console.enterprise.trae.cn"`、`host_discovery = false`（已写进 `config/policy.jq`）
+2. 模型名用**企业名录拼写**（`DeepSeek-V4.1-Flash`，大写；消费池是小写 `deepseek-v4.1-flash`）。企业名录可从客户端库 `model_config_cache` 表解出
+3. 每请求必须带 `session_id`——企业网关缺失直接 4001，但内容不重要（随机 UUID 即可，缓存按前缀命中）。网关不发送这个字段，所以在它前面加了一个注入壳（`work/tenant-shim.cjs`，监听 7865 → 转发 7864）
+
+客户端（DSH 等）应指到 **7865** 而不是 7864。

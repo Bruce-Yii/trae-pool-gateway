@@ -46,3 +46,11 @@ setv(["api_key"]; $api_key)
 
 # 会话粘性短一点，避免单个号被长会话吃满
 | setv(["session_sticky", "ttl"]; "1h")
+
+# 企业租户网关：缓存池只在这个入口分配（实测 99.9%），消费端 api5-normal 恒 0%。
+# 依据：2026-12-03 实测，同一账号同一 body：
+#   消费端 cache_read=0；
+#   企业端（console.enterprise.trae.cn）第二次 cache_read=28032/28044=99.9%，扣费 0.7855 -> 0.0835。
+# host_discovery 必须关，否则 TNC 自动发现会把基址改回消费端。
+| setv(["upstream", "agent_host"]; "https://console.enterprise.trae.cn")
+| setv(["upstream", "host_discovery"]; false)
