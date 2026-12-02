@@ -113,3 +113,12 @@
 企业租户网关要求每个请求带 `session_id`，而上游网关不发这个字段，需要一个几十行的本机注入壳（`scripts/tenant-shim.py`，纯标准库、只监听回环、只加一个字段）。
 
 用 bash 实现流式 JSON 改写不现实（要么引入 jq 流式解析，要么破坏 SSE 透传），Python 是这里最短的正确解。脚本不解析业务协议、不做任何状态存储，故归入「胶水」而非「重写上游」。
+## 2026-12-03 白名单补一条：www.apple.com
+
+`deploy/com.trae.pool-gateway.plist.example` 的 DOCTYPE 是标准 plist 声明：
+
+```
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+```
+
+它是 XML 类型声明，运行时不发起任何请求。白名单扫描按文本匹配，所以需要放行这个域名。

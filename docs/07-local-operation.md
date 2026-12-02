@@ -53,3 +53,25 @@ tail -1 data/usage-history.jsonl | jq .
 | 模型名 4001 | 企业名录拼写不同（`DeepSeek-V4.1-Flash` 大写） | 用 `/v1/models` 返回的 id |
 | Windows 连不上 7865 | WSL localhost 转发失效 | `wsl --shutdown` + 重新触发启动项 |
 | 面板保存配置后策略回退 | 上游面板会写默认值 | `bash scripts/apply-policy.sh` |
+## 端口与环境变量
+
+| 变量 | 默认 | 用途 |
+|---|---|---|
+| `TW2API_PORT` | 7864 | 网关监听端口 |
+| `TW2API_SHIM_PORT` | 7865 | 注入壳监听端口（企业号客户端就填这个） |
+
+两个端口都可以改，改完记得同时改客户端 Base URL。安装时可 `--no-shim` 跳过注入壳（个人号不需要）。
+
+## systemd / launchd 方式（服务器与 Mac）
+
+```bash
+# Linux
+sudo ./scripts/install.sh              # 自动装网关 + 注入壳两个 systemd 服务
+sudo ./scripts/install.sh --no-shim    # 个人号：只装网关
+systemctl status trae-pool-gateway trae-tenant-shim
+
+# macOS
+./scripts/install.sh                   # 自动装两个 launchd 服务
+launchctl print gui/$(id -u)/com.trae.pool-gateway
+launchctl print gui/$(id -u)/com.trae.tenant-shim
+```

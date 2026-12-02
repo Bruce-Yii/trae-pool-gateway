@@ -64,7 +64,7 @@ export HEALTH_WAIT_SECONDS=8
 hdr "S1 全新安装（无 systemd 权限 → nohup 降级）"
 SB="$(new_sandbox)"
 kill_service
-( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
+( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --no-shim ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ "$(http_code http://127.0.0.1:${TW2API_PORT}/healthz)" = "200" ] \
    && [ "$(http_code http://127.0.0.1:${TW2API_PORT}/panel/)" = "200" ] \
    && [ "$(post_code http://127.0.0.1:${TW2API_PORT}/v1/chat/completions)" = "401" ]; then
@@ -77,7 +77,7 @@ kill_service
 
 # ---------------------------------------------------------------- S2
 hdr "S2 重装（配置已存在，应保留 api_key）"
-( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
+( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --no-shim ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
 KEY2="$(cd "$SB" && jq -r '.api_key' config/config.json 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -n "$KEY1" ] && [ "$KEY1" = "$KEY2" ]; then
   ok "重装幂等，api_key 未变"
@@ -88,7 +88,7 @@ kill_service
 
 # ---------------------------------------------------------------- S3
 hdr "S3 重装 --force（应换新 api_key）"
-( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --force ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
+( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --no-shim --force ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
 KEY3="$(cd "$SB" && jq -r '.api_key' config/config.json 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -n "$KEY3" ] && [ "$KEY3" != "$KEY2" ]; then
   ok "--force 重生成配置，api_key 已更新"
@@ -132,7 +132,7 @@ chmod +x "$SB4/fakebin/systemctl"
   SYSTEMD_MARKER="$SB4/run-systemd" SYSTEMD_UNIT_DIR="$SB4/units" \
   FAKE_SYSTEMCTL_LOG="$SB4/systemctl.log" \
   HEALTH_WAIT_SECONDS=8 \
-  bash scripts/install.sh
+  bash scripts/install.sh --no-shim
 ) > "$SB4/install.log" 2>&1
 rc=$?
 out="$(cat "$SB4/install.log" 2>/dev/null)"
@@ -149,7 +149,7 @@ kill_service
 hdr "S5 二进制哈希不匹配（必须拒绝安装）"
 SB5="$(new_sandbox)"
 sed -i 's/"linux-amd64": "[a-f0-9]*"/"linux-amd64": "0000000000000000000000000000000000000000000000000000000000000000"/' "$SB5/upstream.lock"
-( cd "$SB5" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB5/install.log" 2>&1; rc=$?; out="$(cat "$SB5/install.log" 2>/dev/null)"
+( cd "$SB5" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --no-shim ) > "$SB5/install.log" 2>&1; rc=$?; out="$(cat "$SB5/install.log" 2>/dev/null)"
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '哈希不匹配'; then
   ok "拒绝安装并给出哈希对比"
 else
@@ -165,7 +165,7 @@ s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
 s.bind(("127.0.0.1", int(__import__("os").environ.get("TW2API_PORT", "7899")))); s.listen(1); time.sleep(60)' &
 BLOCKER=$!
 sleep 1
-( cd "$SB6" && SYSTEMD_MARKER=/nonexistent HEALTH_WAIT_SECONDS=4 bash scripts/install.sh ) > "$SB6/install.log" 2>&1; rc=$?; out="$(cat "$SB6/install.log" 2>/dev/null)"
+( cd "$SB6" && SYSTEMD_MARKER=/nonexistent HEALTH_WAIT_SECONDS=4 bash scripts/install.sh --no-shim ) > "$SB6/install.log" 2>&1; rc=$?; out="$(cat "$SB6/install.log" 2>/dev/null)"
 kill "$BLOCKER" 2>/dev/null || true
 if [ "$rc" -ne 0 ]; then
   ok "端口占用时安装失败（rc=$rc），未静默成功"
@@ -179,7 +179,7 @@ hdr "S7 已有机号时重装（auths/ 不能被清掉）"
 SB7="$(new_sandbox)"
 mkdir -p "$SB7/auths"
 printf '{"userId":"demo"}\n' > "$SB7/auths/demo.json"
-( cd "$SB7" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB7/install.log" 2>&1; rc=$?; out="$(cat "$SB7/install.log" 2>/dev/null)"
+( cd "$SB7" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --no-shim ) > "$SB7/install.log" 2>&1; rc=$?; out="$(cat "$SB7/install.log" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -f "$SB7/auths/demo.json" ]; then
   ok "重装保留 auths/"
 else
@@ -200,7 +200,7 @@ fi
 # ---------------------------------------------------------------- S9
 hdr "S9 listen 改成全网卡时 pool-guard 必须拒绝"
 SB9="$(new_sandbox)"
-(cd "$SB9" && bash scripts/install.sh >/dev/null 2>&1) || true
+(cd "$SB9" && bash scripts/install.sh --no-shim >/dev/null 2>&1) || true
 kill_service
 jq '.listen = "0.0.0.0:" + ($ENV.TW2API_PORT // "7899")' "$SB9/config/config.json" > "$SB9/tmp.json" && mv "$SB9/tmp.json" "$SB9/config/config.json"
 out="$(cd "$SB9" && bash scripts/pool-guard.sh 2>&1)"; rc=$?

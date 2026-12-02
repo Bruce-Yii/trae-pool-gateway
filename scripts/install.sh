@@ -15,7 +15,14 @@ UPSTREAM_REPO="misakano7545/traework2api-panel"
 
 # 可测试性：场景测试会重定向这些路径，生产环境用默认值
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
-PORT="${TW2API_PORT:-7864}"   # 端口参数化：场景测试用独立端口，避免杀生产
+PORT="${TW2API_PORT:-7864}"          # 网关端口（参数化：场景测试用独立端口）
+SHIM_PORT="${TW2API_SHIM_PORT:-7865}" # 注入壳端口
+WANT_SHIM=1                           # --no-shim 跳过（个人号不需要）
+FORCE=0
+for a in "$@"; do
+  [ "$a" = "--no-shim" ] && WANT_SHIM=0
+  [ "$a" = "--force" ] && FORCE=1
+done
 SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
 HEALTH_WAIT="${HEALTH_WAIT_SECONDS:-30}"
 
@@ -97,7 +104,7 @@ fi
 # ---------- 配置：上游 example + 策略补丁 ----------
 if [ -f config/config.json ]; then
   say "config/config.json 已存在，保留（重建加 --force）"
-  if [ "${1:-}" = "--force" ]; then
+  if [ "$FORCE" -eq 1 ]; then
     API_KEY="$(openssl rand -hex 24)"
     jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq app/config.example.json > config/config.json \
       || die "策略补丁失败（上游 schema 变了？跑 upstream-sync.sh）"
@@ -154,6 +161,38 @@ if [ "$OS" = "darwin" ]; then
     || die "launchctl bootstrap 失败（看 ~/Library/LaunchAgents/com.trae.pool-gateway.plist）"
   launchctl enable "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
   STARTED_BY="launchd (com.trae.pool-gateway)"
+
+  if [ "$WANT_SHIM" -eq 1 ]; then
+    say "安装注入壳 launchd 服务（企业网关 session_id 必需）"
+    cat <<PLIST > "$PLIST_DIR/com.trae.tenant-shim.plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.trae.tenant-shim</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>${INSTALL_DIR}/scripts/tenant-shim.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>${INSTALL_DIR}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TW2API_PORT</key><string>${PORT}</string>
+    <key>TW2API_SHIM_PORT</key><string>${SHIM_PORT}</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${INSTALL_DIR}/data/tenant-shim.log</string>
+  <key>StandardErrorPath</key><string>${INSTALL_DIR}/data/tenant-shim.log</string>
+</dict>
+</plist>
+PLIST
+    launchctl bootout "gui/$(id -u)/com.trae.tenant-shim" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$PLIST_DIR/com.trae.tenant-shim.plist" 2>/dev/null \
+      || warn "注入壳 launchctl bootstrap 失败（个人号可忽略）"
+    STARTED_BY="$STARTED_BY + com.trae.tenant-shim"
+  fi
 elif [ "$CAN_SYSTEMD" -eq 1 ]; then
   say "安装 systemd 服务"
   sed -e "s#__DIR__#${INSTALL_DIR}#g" \
@@ -165,6 +204,38 @@ elif [ "$CAN_SYSTEMD" -eq 1 ]; then
   $SUDO systemctl daemon-reload
   $SUDO systemctl enable --now trae-pool-gateway
   STARTED_BY="systemd"
+
+  if [ "$WANT_SHIM" -eq 1 ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      warn "没有 python3，跳过注入壳（个人号不需要；企业号必须装 python3 后重跑）"
+    else
+      say "安装注入壳 systemd 服务（企业网关 session_id 必需）"
+      cat <<UNIT | $SUDO tee "$UNIT_DIR/trae-tenant-shim.service" >/dev/null
+[Unit]
+Description=Trae enterprise gateway session_id shim
+After=trae-pool-gateway.service
+Requires=trae-pool-gateway.service
+
+[Service]
+Type=simple
+User=${RUN_USER}
+WorkingDirectory=${INSTALL_DIR}
+Environment=TW2API_PORT=${PORT}
+Environment=TW2API_SHIM_PORT=${SHIM_PORT}
+ExecStart=/usr/bin/env python3 ${INSTALL_DIR}/scripts/tenant-shim.py
+Restart=always
+RestartSec=5
+StandardOutput=append:${INSTALL_DIR}/data/tenant-shim.log
+StandardError=append:${INSTALL_DIR}/data/tenant-shim.log
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      $SUDO systemctl daemon-reload
+      $SUDO systemctl enable --now trae-tenant-shim
+      STARTED_BY="$STARTED_BY + trae-tenant-shim"
+    fi
+  fi
 else
   warn "降级为 nohup 前台进程：仅用于验证，重启不自动恢复、不随开机启动"
   warn "要正式常驻，请用 root 或免密 sudo 重新执行：sudo ./scripts/install.sh"
@@ -201,7 +272,8 @@ cat <<EOF
  下一步
 ────────────────────────────────────────────
  面板（仅本机/tailnet）：http://127.0.0.1:${PORT}/panel/
- API 端点            ：http://127.0.0.1:${PORT}/v1
+ 网关本体            ：http://127.0.0.1:${PORT}/v1
+ 客户端入口(企业号)  ：http://127.0.0.1:${SHIM_PORT}/v1
  API Key             ：${KEY}
 
  1. 暴露到 tailnet（不开公网端口）：

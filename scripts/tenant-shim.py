@@ -13,15 +13,16 @@
 """
 import http.client
 import json
+import os
 import sys
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 UPSTREAM_HOST = "127.0.0.1"
-UPSTREAM_PORT = 7864
+UPSTREAM_PORT = int(os.environ.get("TW2API_PORT", "7864"))
 LISTEN_HOST = "127.0.0.1"
-LISTEN_PORT = 7865
+LISTEN_PORT = int(os.environ.get("TW2API_SHIM_PORT", "7865"))
 MAX_BODY = 64 * 1024 * 1024
 PASS_HEADERS = {"authorization", "x-api-key", "content-type", "accept", "user-agent",
                 "anthropic-version", "anthropic-beta", "openai-beta"}

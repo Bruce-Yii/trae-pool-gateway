@@ -137,10 +137,25 @@ jq '{agent_host: .upstream.agent_host, discovery: .upstream.host_discovery}' con
 
 `policy.jq` 已经写入这两项。如果面板保存过配置导致回退，跑 `./scripts/apply-policy.sh`。
 
-### 5. 起 session_id 注入壳（企业号必需）
+### 5. session_id 注入壳（企业号必需，install.sh 已自动装）
+
+`sudo ./scripts/install.sh` 在检测到 `python3` 时会自动安装并启动 `trae-tenant-shim.service`，不需要手动写 unit。
+
+验证：
 
 ```bash
-# 用 systemd 托管（推荐，比 nohup 稳）
+systemctl status trae-tenant-shim --no-pager | head -5
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7865/healthz   # 期望 200
+```
+
+**为什么需要它**：企业租户网关强制要求每个请求带 `session_id`，缺失直接返回 `200 + event:error 4001`，且缓存不生效。壳只做"补一个随机 UUID"，不解析业务协议。
+
+**个人号不需要**它（消费端不强制 `session_id`），安装时加 `sudo ./scripts/install.sh --no-shim` 可跳过。
+
+#### 手动兜底（install 时没有 python3、或想自定义端口）
+
+```bash
+sudo apt install -y python3
 sudo tee /etc/systemd/system/trae-tenant-shim.service >/dev/null <<'UNIT'
 [Unit]
 Description=Trae enterprise gateway session_id shim
@@ -151,7 +166,9 @@ Requires=trae-pool-gateway.service
 Type=simple
 User=__USER__
 WorkingDirectory=__DIR__
-ExecStart=/usr/bin/python3 __DIR__/scripts/tenant-shim.py
+Environment=TW2API_PORT=7864
+Environment=TW2API_SHIM_PORT=7865
+ExecStart=/usr/bin/env python3 __DIR__/scripts/tenant-shim.py
 Restart=always
 RestartSec=5
 StandardOutput=append:__DIR__/data/tenant-shim.log
@@ -160,14 +177,9 @@ StandardError=append:__DIR__/data/tenant-shim.log
 [Install]
 WantedBy=multi-user.target
 UNIT
-
 sudo sed -i "s#__DIR__#/opt/trae-pool-gateway#g; s#__USER__#$USER#g" /etc/systemd/system/trae-tenant-shim.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now trae-tenant-shim
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7865/healthz   # 期望 200
+sudo systemctl daemon-reload && sudo systemctl enable --now trae-tenant-shim
 ```
-
-**为什么需要它**：企业租户网关强制要求每个请求带 `session_id`，缺失直接返回 `200 + event:error 4001`，且缓存不生效。壳只做"补一个随机 UUID"，不解析业务协议。
 
 ### 6. 验证缓存真的生效
 
@@ -198,7 +210,7 @@ sudo ./scripts/harden.sh           # ufw 只留 SSH + tailscale0
 ### 9. 验收
 
 ```bash
-./scripts/healthcheck.sh      # 服务 / 注入壳 / 池子 / 策略 全绿
+./scripts/healthcheck.sh      # 服务 / 注入壳(7865) / 池子 / 策略 全绿
 systemctl status trae-pool-gateway trae-tenant-shim
 curl -s http://127.0.0.1:7864/healthz
 ```
