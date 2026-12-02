@@ -22,6 +22,8 @@
 
 ## 本项目的坑
 
+- **克隆后第一件事**：`./scripts/install-hooks.sh`。pre-push 钩子会在每次推送前跑 `reuse-guard` + `smoke`，不过就拒绝推送。没装钩子 = 只剩 CI 一道闸。
+- 私有仓库的分支保护要 GitHub Pro（免费版 API 返回 403），所以别指望"合并被 CI 卡住"，本地钩子才是主力。
 - 上游镜像默认不带 `api_key`，空值 = 不鉴权；`install.sh` 会生成，别手工留空。
 - `config.json` 必须挂在容器的读写路径上（面板要改它），挂成 `:ro` 会导致面板保存失败。
 - `tailscale serve` 不同版本参数不同（`--bg 7864` vs `--bg http://127.0.0.1:7864`），脚本里做了探测。
