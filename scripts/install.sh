@@ -148,7 +148,7 @@ if [ "$OS" = "darwin" ]; then
   PLIST_DIR="$HOME/Library/LaunchAgents"
   mkdir -p "$PLIST_DIR"
   sed -e "s#__DIR__#${INSTALL_DIR}#g" -e "s#__USER__#${RUN_USER}#g" \
-      deploy/com.trae.pool-gateway.plist > "$PLIST_DIR/com.trae.pool-gateway.plist"
+      deploy/com.trae.pool-gateway.plist.example > "$PLIST_DIR/com.trae.pool-gateway.plist"
   launchctl bootout "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST_DIR/com.trae.pool-gateway.plist" \
     || die "launchctl bootstrap 失败（看 ~/Library/LaunchAgents/com.trae.pool-gateway.plist）"
