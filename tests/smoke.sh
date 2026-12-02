@@ -17,7 +17,7 @@ bad()  { printf '  \033[1;31m✗\033[0m %s\n' "$*"; fail=1; }
 FIXTURE=tests/fixtures/config.example.json
 
 echo "── 1. shell 语法"
-for f in scripts/*.sh; do
+for f in scripts/*.sh scripts/hooks/*; do
   if bash -n "$f" 2>/dev/null; then pass "$f"; else bad "$f（语法错误）"; bash -n "$f"; fi
 done
 

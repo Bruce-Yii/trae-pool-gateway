@@ -9,7 +9,7 @@ jobs:
   discipline:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -24,7 +24,7 @@ jobs:
       - name: shellcheck
         run: |
           fail=0
-          for f in scripts/*.sh tests/*.sh; do
+          for f in scripts/*.sh tests/*.sh scripts/hooks/*; do
             shellcheck -S warning "$f" || fail=1
           done
           exit $fail

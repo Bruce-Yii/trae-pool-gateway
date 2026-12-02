@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# pre-push 钩子：推送前强制跑复用守卫 + 自检。
+# 安装：./scripts/install-hooks.sh
+#
+# 存在理由：私有仓库的分支保护需要 GitHub Pro（免费版 403），
+# 所以"合并前必须过 CI"这件事在本地用 pre-push 兜住。
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)" 2>/dev/null || exit 1
+
+echo "[pre-push] 复用守卫"
+if ! bash scripts/reuse-guard.sh; then
+  echo
+  echo "[pre-push] 拒绝推送：复用纪律不通过"
+  exit 1
+fi
+
+echo
+echo "[pre-push] 自检"
+if ! bash tests/smoke.sh > /tmp/prepush-smoke.log 2>&1; then
+  echo "[pre-push] 拒绝推送：自检失败，最后 20 行："
+  tail -20 /tmp/prepush-smoke.log
+  exit 1
+fi
+echo "[pre-push] 通过"

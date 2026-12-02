@@ -76,11 +76,18 @@
 
 | 检查 | 位置 | 拦什么 |
 |---|---|---|
-| `scripts/reuse-guard.sh` | `install.sh` 启动前 + CI | 提交配置副本 / 自研协议端点 / compose 暴露公网 / 自己解析上游日志 / 用 `latest` / 凭证入库 |
+| `scripts/reuse-guard.sh` | `install.sh` + **pre-push 钩子** + CI | 提交配置副本 / 自研协议端点 / compose 暴露公网 / 自己解析上游日志 / 用 `latest` / 凭证入库 |
 | `scripts/upstream-sync.sh` | 升级前手动 + CI | 上游字段被删改 / compose 漂移 / 新字段 |
-| `tests/smoke.sh` | CI | 策略补丁失效 / schema 漂移静默通过 / 备份坏掉 |
+| `tests/smoke.sh` | **pre-push 钩子** + CI | 策略补丁失效 / schema 漂移静默通过 / 备份坏掉 |
 
-`reuse-guard.sh` 的六条规则，每条对应一种具体偷懒方式，脚本头部写了对照。**任何一条不过，`install.sh` 直接拒绝启动。**
+**任何一条不过，`install.sh` 拒绝启动，`git push` 拒绝推送。**
+
+私有仓库的分支保护需要 GitHub Pro（免费版会 403），所以"推送前必须过检查"用本地钩子兜住：
+
+```bash
+./scripts/install-hooks.sh          # 克隆后跑一次
+git push --no-verify                # 紧急时跳过（不建议）
+```
 
 ---
 
