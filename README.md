@@ -70,6 +70,18 @@
 
 上游版本钉在 `.env` 的 `TW2API_TAG`，不用 `latest`。
 
+### 强制执行，不靠自觉
+
+三条硬检查，违反就失败：
+
+| 检查 | 位置 | 拦什么 |
+|---|---|---|
+| `scripts/reuse-guard.sh` | `install.sh` 启动前 + CI | 提交配置副本 / 自研协议端点 / compose 暴露公网 / 自己解析上游日志 / 用 `latest` / 凭证入库 |
+| `scripts/upstream-sync.sh` | 升级前手动 + CI | 上游字段被删改 / compose 漂移 / 新字段 |
+| `tests/smoke.sh` | CI | 策略补丁失效 / schema 漂移静默通过 / 备份坏掉 |
+
+`reuse-guard.sh` 的六条规则，每条对应一种具体偷懒方式，脚本头部写了对照。**任何一条不过，`install.sh` 直接拒绝启动。**
+
 ---
 
 ## 三种部署形态
@@ -149,6 +161,7 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── healthcheck.sh            # 健康 + 号池纪律检查
 │   ├── pool-guard.sh             # 号池上限与策略不变量校验（CI 可跑）
 │   ├── upstream-sync.sh          # 上游契约检查：字段是否还在、compose 差在哪
+│   ├── reuse-guard.sh            # 复用守卫：六条硬规则，违反即失败
 │   └── backup.sh                 # auths/data/config 打包，保留 14 份
 ├── tests/smoke.sh                # 仓库自检：语法 + pool-guard 通过与失败路径
 └── UPSTREAM.md                   # 上游版本钉扎与替换方案

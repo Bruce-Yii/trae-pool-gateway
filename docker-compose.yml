@@ -21,12 +21,6 @@ services:
       - ./data:/app/data
       # 读写挂载：面板「配置」页改的就是这一份，挂 :ro 会让保存失败
       - ./config/config.json:/app/config.json
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7864/healthz"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
     logging:
       driver: json-file
       options:

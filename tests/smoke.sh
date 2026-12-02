@@ -52,7 +52,17 @@ else
 fi
 
 echo
-echo "── 4. 策略校验 pool-guard"
+echo "── 4. 复用纪律 reuse-guard"
+if bash scripts/reuse-guard.sh >/tmp/_rg.out 2>&1; then
+  pass "reuse-guard 通过"
+else
+  bad "reuse-guard 不通过："
+  sed 's/^/      /' /tmp/_rg.out
+  rm -f /tmp/_rg.out
+fi
+
+echo
+echo "── 5. 策略校验 pool-guard"
 if [ -d auths ] && [ -n "$(ls -A auths 2>/dev/null)" ]; then
   echo "  SKIP：检测到真实凭证，不在生产环境做破坏性测试"
 else
@@ -75,7 +85,7 @@ else
   bash scripts/pool-guard.sh >/dev/null 2>&1 && bad "号数 14 应失败" || pass "号数超限 → exit 1"
 
   echo
-  echo "── 5. backup"
+  echo "── 6. backup"
   find auths -name 'u*.json' -delete
   if bash scripts/backup.sh >/dev/null 2>&1; then
     OUT="$(ls -1t backups/trae-pool-*.tar.gz 2>/dev/null | head -1)"

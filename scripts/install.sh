@@ -58,12 +58,9 @@ else
 fi
 chmod 600 config/config.json
 
-# --- 策略校验 ---
-if ./scripts/pool-guard.sh; then
-  :
-else
-  die "策略校验不通过，先修再启动"
-fi
+# --- 策略与复用纪律校验（不通过不启动） ---
+./scripts/reuse-guard.sh || die "复用纪律校验不通过，先修（见上方 ✗ 项）"
+./scripts/pool-guard.sh  || die "策略校验不通过，先修再启动"
 
 # --- 启动 ---
 say "拉取镜像并启动（$TAG）"
