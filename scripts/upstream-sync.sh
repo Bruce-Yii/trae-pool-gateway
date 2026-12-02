@@ -6,7 +6,7 @@
 #
 # 退出码：0 契约未变 / 1 有破坏性变更
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 2
 
 UPSTREAM_REPO="misakano7545/traework2api-panel"
 [ -f .env ] || { echo "缺少 .env（先 cp .env.example .env）" >&2; exit 1; }

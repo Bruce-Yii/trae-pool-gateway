@@ -2,7 +2,7 @@
 # 策略不变量校验。改完 config.json 或增减账号后跑一遍；也可以挂到 cron/CI。
 # 这里的数字是策略，不是默认值 —— 改之前先改 docs/04-risk.md 的论证。
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 2
 
 FAIL=0
 ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
