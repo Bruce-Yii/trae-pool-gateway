@@ -49,7 +49,7 @@ def panel_api_key():
 PANEL_PATCH = """
 /* ---- trae-pool-gateway: 积分 → 元 ---- */
 (function () {
-  var RATE = %s;
+  var RATE = __RATE__;
   function yuan(v) {
     var n = Number(v || 0) * RATE;
     return n >= 100 ? n.toFixed(0) : (n >= 1 ? n.toFixed(2) : n.toFixed(3));
@@ -112,10 +112,120 @@ PANEL_PATCH = """
       if (changed !== t) n.nodeValue = changed;
     }
   }
+
+  // 官方价格表（元/百万 tokens）：输入 / 输出 / 缓存命中
+  // 来源 docs/12-billing.md，企业网关不返回 credit_rate，用这个补
+  var PRICE = {
+    'Doubao-Seed-Evolving': [6, 30, 1.2],
+    'Doubao-Seed-2.1-Pro-0915': [6, 30, 1.2],
+    'Doubao-Seed-2.1-pro': [6, 30, 1.2],
+    'Doubao-Seed-2.1-Turbo': [3, 15, 0.6],
+    'Doubao-Seed-2.1-turbo': [3, 15, 0.6],
+    'Step-5-Preview': [7, 20, 0.35],
+    'Step-5': [7, 20, 0.7],
+    'GLM-5.4': [8, 28, 2],
+    'GLM-5.3-FlashX': [2, 7, 0.57],
+    'GLM-5.3-Flash': [0.8, 2.8, 0.23],
+    'GLM-5.3': [8, 28, 2],
+    'MiniMax-M3.1-Flash': [1, 4, 0.1],
+    'MiniMax-M3': [2.1, 8.4, 0.42],
+    'Qwen4-Max': [10, 30, 0.5],
+    'Qwen3.8-Max': [12, 36, 2.4],
+    'Kimi-K3.1-Pro-Highspeed': [26, 136, 1.3],
+    'Kimi-K3.1-Pro': [13, 68, 1.3],
+    'Kimi-K3': [20, 100, 2],
+    'Kimi-K2.8-Preview': [6.5, 27, 1.7],
+    'MiMo-V2.6-Pro': [3, 6, 0.025],
+    'MiMo-V2.6-Flash': [1, 2, 0.02],
+    'DeepSeek-V4.1-Flash-1017': [2, 8, 0.04],
+    'DeepSeek-V4.1-Flash': [2, 8, 0.04],
+    'DeepSeek-V4-Pro': [9, 27, 0.3],
+    'DeepSeek-V4-Flash': [2, 8, 0.04]
+  };
+  function priceOf(name) {
+    if (!name) return null;
+    var n = String(name).replace(/^cn:/i, '').replace(/-max$/, '').replace(/__dev$/, '');
+    if (PRICE[n]) return PRICE[n];
+    var low = n.toLowerCase();
+    for (var k in PRICE) {
+      if (k.toLowerCase() === low) return PRICE[k];
+      if (low.indexOf(k.toLowerCase()) === 0) return PRICE[k];
+    }
+    return null;
+  }
+
+  // 模型页「倍率」列：企业网关不返回 credit_rate（全 None），改用官方单价
+  function fixModelRate() {
+    var view = document.getElementById('view-models');
+    if (!view) return;
+    var tb = view.querySelector('table');
+    if (!tb) return;
+    var headRow = tb.querySelector('tr');
+    if (!headRow) return;
+    var ths = headRow.querySelectorAll('th');
+    var rateCol = -1;
+    for (var i = 0; i < ths.length; i++) {
+      var thTxt = ths[i].textContent.trim();
+      if (thTxt.indexOf('倍率') >= 0 || thTxt.indexOf('单价') >= 0) { rateCol = i; break; }
+    }
+    if (rateCol < 0) return;
+    // 表头只在还是「倍率」时改一次（写 DOM 会触发 observer，必须幂等）
+    if (ths[rateCol].textContent.trim().indexOf('倍率') >= 0) {
+      ths[rateCol].textContent = '单价 元/百万';
+      ths[rateCol].title = '输入 / 输出 / 缓存命中，单位元每百万 tokens（官方价目表）';
+    }
+    var rows = tb.querySelectorAll('tbody tr');
+    for (var r = 0; r < rows.length; r++) {
+      var tds = rows[r].children;
+      if (!tds[rateCol]) continue;
+      // 模型 id 的取法：优先找单元格里的子元素（code / .id / [data-id]），
+      // 否则用启发式——cn: 后面遇到「大写字母开头的重复段」就截断
+      // （单元格文本形如 "cn:Doubao-Seed-EvolvingDoubao-Seed-Evolving推理"，
+      //   贪婪正则会吃成不存在的名字）
+      var found = null;
+      for (var c = 0; c < tds.length && !found; c++) {
+        var cell = tds[c];
+        var sub = cell.querySelector('code, .id, .mid, [data-id]');
+        if (sub) {
+          var sv = (sub.getAttribute && sub.getAttribute('data-id')) || sub.textContent || '';
+          var sm = sv.match(/cn:[A-Za-z0-9._\-]+/);
+          if (sm) { found = sm[0]; break; }
+        }
+        var cellTxt = cell.textContent || '';
+        var idx = cellTxt.indexOf('cn:');
+        if (idx < 0) continue;
+        var rest = cellTxt.slice(idx + 3);
+        // 逐字符累积，遇到「已出现过的片段重新开始」就停
+        var acc = '';
+        for (var k = 0; k < rest.length; k++) {
+          var ch = rest[k];
+          if (!/[A-Za-z0-9._\-]/.test(ch)) break;
+          acc += ch;
+          // 如果累积串的后半段等于前半段（重复），说明进入展示名了
+          var half = Math.floor(acc.length / 2);
+          if (acc.length >= 4 && acc.length % 2 === 0 &&
+              acc.slice(0, half) === acc.slice(half)) {
+            acc = acc.slice(0, half);
+            break;
+          }
+        }
+        if (acc) { found = 'cn:' + acc; }
+      }
+      if (!found) continue;
+      var p = priceOf(found);
+      if (!p) continue;
+      var cur = (tds[rateCol].textContent || '').trim();
+      // 只在是占位符时写，避免每次轮询都改 DOM 触发 observer 形成死循环
+      if (cur !== '—' && cur !== '') continue;
+      tds[rateCol].textContent = p[0] + ' / ' + p[1] + ' / ' + p[2];
+      tds[rateCol].title = '输入 / 输出 / 缓存命中（元/百万 tokens）';
+    }
+  }
+
   // 额度构成页：面额/剩余/已用 三列是原始积分，要换算
   function fixPackageCells() {
     var view = document.getElementById('view-packages');
-    if (!view || view.hidden) return;
+    if (!view) return;
     var tables = view.querySelectorAll('table');
     for (var ti = 0; ti < tables.length; ti++) {
       var tb = tables[ti];
@@ -136,7 +246,7 @@ PANEL_PATCH = """
           var td = tds[cols[c]];
           if (!td) continue;
           var txt = (td.textContent || '').trim();
-          if (!txt || txt.indexOf('\u00a5') >= 0 || !/^\d+$/.test(txt)) continue;
+          if (!txt || txt.indexOf('\u00a5') >= 0 || !/^\\d+$/.test(txt)) continue;
           td.textContent = '\u00a5' + yuan(txt);
         }
       }
@@ -147,14 +257,20 @@ PANEL_PATCH = """
     fixLabels(document.body);
     // 面板是动态渲染的，切视图后要再扫一次
     var mo = new MutationObserver(function () {
+      // 只做文本替换：它自身幂等（替换后才不会再有匹配），不会引发循环
       fixLabels(document.body);
-      fixPackageCells();
     });
     mo.observe(document.body, { childList: true, subtree: true });
     fixPackageCells();
+    fixModelRate();
+    // 兜底：切视图时表格是重新渲染的，MutationObserver 不一定在渲染后触发
+    setInterval(function () {
+      try { fixModelRate(); } catch (e) {}
+      try { fixPackageCells(); } catch (e) {}
+    }, 800);
   });
 })();
-""" % CREDIT_TO_YUAN
+""".replace("__RATE__", str(CREDIT_TO_YUAN))
 
 # 免登录补丁：把 key 写进 localStorage，面板就不会弹密钥门。
 # 只在 Key 非空时注入；写入失败（浏览器禁存储）时静默回退到手动输入。
