@@ -156,9 +156,28 @@ def build_report():
             "credits": s.get("credits", 0),
         })
 
+    # ---- 真实花费：账号余额变化（唯一真相）----
+    # 网关的 usage.credits 是企业池估算值，实测虚高 8 倍（553.87 vs 真实 69），
+    # 不能用它换算金额。只有上游余额变化是真钱。
+    real_credits = 0
+    for a in overview.get("accounts", []):
+        cur = a.get("credits") or 0
+        total = a.get("credits_total") or 0
+        if total > 0:
+            real_credits += max(0, total - cur)
+    real_cost = real_credits * 0.08   # 500 积分 = 40 元
+
     tot = usage.get("totals", {})
     prompt = tot.get("prompt_tokens", 0)
     cache = tot.get("cache_hit_tokens", 0)
+
+    # 用「按官方公式算的成本」做分摊比例，再缩放到 real_cost
+    calc_total = total
+    scale = (real_cost / calc_total) if calc_total > 0 else 0
+    for r in rows:
+        r["cost"] = r["cost"] * scale
+        r["cost_discount"] = r["cost_discount"] * scale
+
     return {
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "since": usage.get("since", ""),
@@ -169,8 +188,10 @@ def build_report():
             "completion": tot.get("completion_tokens", 0),
             "cache": cache,
             "cache_rate": (cache / prompt * 100) if prompt else 0,
-            "cost": total,
-            "cost_discount": total * DISCOUNT,
+            "cost": total * scale,
+            "cost_discount": total * DISCOUNT * scale,
+            "real_cost": real_cost,
+            "real_credits": real_credits,
         },
         "rows": rows,
         "unknown": unknown,
@@ -202,7 +223,8 @@ def print_terminal(rep):
     print(f"请求 {t['requests']}  错误 {t['errors']}  "
           f"输入 {fmt_tok(t['prompt'])}  输出 {fmt_tok(t['completion'])}  "
           f"缓存命中 {t['cache_rate']:.1f}%")
-    print(f"原价合计 {fmt_money(t['cost'])}   活动 5 折后 {fmt_money(t['cost_discount'])}")
+    print(f"实际花费 {fmt_money(t.get('real_cost', 0))}（{t.get('real_credits', 0)} 积分，按账号余额变化）")
+    print(f"按 token 分摊 {fmt_money(t['cost'])}")
     print("─" * 74)
     print(f"{'模型':<32} {'请求':>6} {'输入':>9} {'输出':>8} {'缓存%':>7} {'费用':>10}")
     for r in rep["rows"]:
