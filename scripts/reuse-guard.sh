@@ -84,7 +84,9 @@ elif grep -qE '^TW2API_VERSION=' .env.example 2>/dev/null; then
   V="$(grep -E '^TW2API_VERSION=' .env.example | cut -d= -f2)"
   ok "版本已钉扎：$V"
   if [ -f upstream.lock ]; then
-    [ "$(jq -r '.tag' upstream.lock)" = "$V" ] && ok "与锁里的版本一致" || bad "版本与 upstream.lock 不一致"
+    # 守卫只用 coreutils：不依赖 jq（Windows Git Bash 上通常没有 jq）
+    locktag="$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
+    [ "$locktag" = "$V" ] && ok "与锁里的版本一致" || bad "版本与 upstream.lock 不一致（锁=$locktag 仓库=$V）"
   fi
 else
   bad ".env.example 缺少 TW2API_VERSION"
@@ -121,17 +123,18 @@ else
 fi
 
 hdr "9. 二进制哈希必须钉在锁里，且安装结果与锁一致"
+# 只用 coreutils：sed 提取，不依赖 jq
+lock_hash() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" upstream.lock | head -1; }
 if [ ! -f upstream.lock ]; then
   bad "缺少 upstream.lock"
 else
   miss=""
   for k in linux-amd64 linux-arm64; do
-    h="$(jq -r --arg k "$k" '.release[$k] // empty' upstream.lock)"
-    [ -n "$h" ] || miss="$miss $k"
+    [ -n "$(lock_hash "$k")" ] || miss="$miss $k"
   done
   [ -z "$miss" ] && ok "锁里有 amd64/arm64 二进制哈希" || bad "锁里缺哈希：$miss"
 
-  # install.sh 会把"实际校验通过的哈希"写进 data/installed.json（gitignored）
+  # install.sh 把"实际校验通过的哈希"写进 data/installed.json（gitignored）
   if [ -f data/installed.json ] && [ -x app/tw2api ]; then
     case "$(uname -m)" in
       x86_64|amd64) K=linux-amd64 ;;
@@ -139,8 +142,8 @@ else
       *) K="" ;;
     esac
     if [ -n "$K" ]; then
-      want="$(jq -r --arg k "$K" '.release[$k]' upstream.lock)"
-      got="$(jq -r '.sha256' data/installed.json)"
+      want="$(lock_hash "$K")"
+      got="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' data/installed.json | head -1)"
       [ "$want" = "$got" ] && ok "已安装二进制与锁一致" || bad "已安装二进制哈希与锁不一致（重装）"
     fi
   else

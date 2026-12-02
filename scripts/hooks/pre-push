@@ -3,9 +3,28 @@
 # 安装：./scripts/install-hooks.sh
 #
 # 存在理由：私有仓库的分支保护需要 GitHub Pro（免费版 403），
-# 所以"合并前必须过 CI"这件事在本地用 pre-push 兜住。
+# 所以"推送前必须过检查"这件事在本地用钩子兜住。
+#
+# 跨平台：Windows 的 Git Bash 通常没有 jq，而完整自检需要 jq。
+# 此时自动改用 WSL 跑（WSL 会把当前 Windows 目录映射成 /mnt/... 再执行）。
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" 2>/dev/null || exit 1
+
+if ! command -v jq >/dev/null 2>&1; then
+  if command -v wsl.exe >/dev/null 2>&1; then
+    echo "[pre-push] 本机没有 jq，改用 WSL 跑完整检查"
+    if wsl.exe bash -lc 'command -v jq >/dev/null' 2>/dev/null; then
+      wsl.exe bash scripts/reuse-guard.sh && wsl.exe bash tests/smoke.sh
+      rc=$?
+      [ "$rc" -ne 0 ] && { echo "[pre-push] 拒绝推送：检查未通过"; exit 1; }
+      echo "[pre-push] 通过（WSL）"
+      exit 0
+    fi
+    echo "[pre-push] WSL 里也没有 jq，只能做不需要 jq 的检查"
+  else
+    echo "[pre-push] 警告：没有 jq 也没有 WSL，只跑复用守卫（完整校验在 CI）"
+  fi
+fi
 
 echo "[pre-push] 复用守卫"
 if ! bash scripts/reuse-guard.sh; then
