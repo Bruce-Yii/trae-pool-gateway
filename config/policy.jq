@@ -45,4 +45,4 @@ setv(["api_key"]; $api_key)
 | setv(["cooldown", "soft_rate_max"]; "2h")
 
 # 会话粘性短一点，避免单个号被长会话吃满
-| setv(["session_sticky", "ttl"]; "20m")
+| setv(["session_sticky", "ttl"]; "1h")
