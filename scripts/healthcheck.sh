@@ -44,9 +44,14 @@ if [ "$ALIVE" -eq 0 ]; then
 fi
 
 if command -v ss >/dev/null 2>&1; then
-  ss -ltn 2>/dev/null | grep -q '127\.0\.0\.1:7864' && ok "监听 127.0.0.1:7864" || bad "没监听 127.0.0.1:7864"
-  if ss -ltn 2>/dev/null | grep -E ':7864' | grep -qE '0\.0\.0\.0|\*|\[::\]'; then
-    bad "7864 暴露到全网卡！改 config/policy.jq 的 listen 后重装"
+  # 只看本地地址列（第 4 列）。ss 的远端列永远是 0.0.0.0:*，不能整行 grep。
+  listening="$(ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E ':7864$' || true)"
+  if [ -z "$listening" ]; then
+    bad "没监听 7864"
+  elif printf '%s\n' "$listening" | grep -qvE '^127\.0\.0\.1:7864$'; then
+    bad "7864 绑定地址异常：$listening（必须只有 127.0.0.1:7864）"
+  else
+    ok "监听 127.0.0.1:7864（仅回环）"
   fi
 fi
 
