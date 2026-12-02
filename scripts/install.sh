@@ -97,6 +97,9 @@ bash scripts/pool-guard.sh  || die "策略校验不通过，拒绝启动"
 
 # ---------- 启动 ----------
 INSTALL_DIR="$(pwd)"
+case "$INSTALL_DIR" in
+  /tmp/*) warn "安装目录在 /tmp 下：重启会丢，且不适合长期运行。正式环境请放到 /opt 或家目录" ;;
+esac
 RUN_USER="${SUDO_USER:-$(id -un)}"
 RUN_GROUP="$(id -gn "$RUN_USER" 2>/dev/null || id -gn)"
 

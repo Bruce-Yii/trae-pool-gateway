@@ -61,7 +61,7 @@ export HEALTH_WAIT_SECONDS=8
 hdr "S1 全新安装（无 systemd 权限 → nohup 降级）"
 SB="$(new_sandbox)"
 kill_service
-out="$(cd "$SB" && bash scripts/install.sh 2>&1)"; rc=$?
+( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ "$(http_code http://127.0.0.1:7864/healthz)" = "200" ] \
    && [ "$(http_code http://127.0.0.1:7864/panel/)" = "200" ] \
    && [ "$(post_code http://127.0.0.1:7864/v1/chat/completions)" = "401" ]; then
@@ -74,7 +74,7 @@ kill_service
 
 # ---------------------------------------------------------------- S2
 hdr "S2 重装（配置已存在，应保留 api_key）"
-out="$(cd "$SB" && bash scripts/install.sh 2>&1)"; rc=$?
+( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
 KEY2="$(cd "$SB" && jq -r '.api_key' config/config.json 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -n "$KEY1" ] && [ "$KEY1" = "$KEY2" ]; then
   ok "重装幂等，api_key 未变"
@@ -85,7 +85,7 @@ kill_service
 
 # ---------------------------------------------------------------- S3
 hdr "S3 重装 --force（应换新 api_key）"
-out="$(cd "$SB" && bash scripts/install.sh --force 2>&1)"; rc=$?
+( cd "$SB" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --force ) > "$SB/install.log" 2>&1; rc=$?; out="$(cat "$SB/install.log" 2>/dev/null)"
 KEY3="$(cd "$SB" && jq -r '.api_key' config/config.json 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -n "$KEY3" ] && [ "$KEY3" != "$KEY2" ]; then
   ok "--force 重生成配置，api_key 已更新"
@@ -146,7 +146,7 @@ kill_service
 hdr "S5 二进制哈希不匹配（必须拒绝安装）"
 SB5="$(new_sandbox)"
 sed -i 's/"linux-amd64": "[a-f0-9]*"/"linux-amd64": "0000000000000000000000000000000000000000000000000000000000000000"/' "$SB5/upstream.lock"
-out="$(cd "$SB5" && bash scripts/install.sh 2>&1)"; rc=$?
+( cd "$SB5" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB5/install.log" 2>&1; rc=$?; out="$(cat "$SB5/install.log" 2>/dev/null)"
 if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q '哈希不匹配'; then
   ok "拒绝安装并给出哈希对比"
 else
@@ -162,7 +162,7 @@ s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
 s.bind(("127.0.0.1",7864)); s.listen(1); time.sleep(60)' &
 BLOCKER=$!
 sleep 1
-out="$(cd "$SB6" && HEALTH_WAIT_SECONDS=4 bash scripts/install.sh 2>&1)"; rc=$?
+( cd "$SB6" && SYSTEMD_MARKER=/nonexistent HEALTH_WAIT_SECONDS=4 bash scripts/install.sh ) > "$SB6/install.log" 2>&1; rc=$?; out="$(cat "$SB6/install.log" 2>/dev/null)"
 kill "$BLOCKER" 2>/dev/null || true
 if [ "$rc" -ne 0 ]; then
   ok "端口占用时安装失败（rc=$rc），未静默成功"
@@ -176,7 +176,7 @@ hdr "S7 已有机号时重装（auths/ 不能被清掉）"
 SB7="$(new_sandbox)"
 mkdir -p "$SB7/auths"
 printf '{"userId":"demo"}\n' > "$SB7/auths/demo.json"
-out="$(cd "$SB7" && bash scripts/install.sh 2>&1)"; rc=$?
+( cd "$SB7" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB7/install.log" 2>&1; rc=$?; out="$(cat "$SB7/install.log" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -f "$SB7/auths/demo.json" ]; then
   ok "重装保留 auths/"
 else

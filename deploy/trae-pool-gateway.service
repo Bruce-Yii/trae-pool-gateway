@@ -16,9 +16,10 @@ RestartSec=3
 # 上游进程只需要写 auths/ data/，以及面板会改 config/config.json
 ReadWritePaths=__DIR__/auths __DIR__/data __DIR__/config
 NoNewPrivileges=true
-PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
+# 不用 PrivateTmp=true：它会重挂 /tmp，导致安装在 /tmp 下的目录在命名空间里消失
+# （实测报 status=226/NAMESPACE）。本服务不依赖 /tmp，去掉换来可移植性。
 
 StandardOutput=journal
 StandardError=journal
