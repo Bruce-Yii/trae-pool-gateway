@@ -24,13 +24,16 @@ chmod 600 config/config.json 2>/dev/null || true
 echo "策略已重新套用："
 jq -c '{listen, checkin:.schedule.checkin_enabled, max_in_flight:.pool.max_in_flight, breaker:.pool.breaker_threshold}' config/config.json
 
+# 重启策略：
+#   1. systemd 托管 → 只提示命令，不替用户执行（避免脚本持有 root 假设）
+#   2. 本机 nohup 模式 → 委托给 scripts/start-all.sh 统一拉起
+#      不在本脚本里直接 kill+nohup：那样只会重启网关、不会重启注入壳，
+#      且 nohup 在非交互 shell 里不可靠，实测会把服务搞挂（2026-12-03）。
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet trae-pool-gateway 2>/dev/null; then
-  echo "重启服务使其生效：sudo systemctl restart trae-pool-gateway"
-elif [ -f data/tw2api.pid ] && kill -0 "$(cat data/tw2api.pid)" 2>/dev/null; then
-  kill "$(cat data/tw2api.pid)" || true; sleep 1
-  nohup ./app/tw2api -config "$(pwd)/config/config.json" > data/tw2api.log 2>&1 &
-  echo $! > data/tw2api.pid
-  echo "已重启（nohup pid $(cat data/tw2api.pid)）"
+  echo "配置已写入。重启生效：sudo systemctl restart trae-pool-gateway"
+elif pgrep -x tw2api >/dev/null 2>&1; then
+  echo "配置已写入。重启生效（含注入壳）："
+  echo "  bash scripts/start-all.sh --restart"
 else
-  echo "服务未运行，下次启动即生效"
+  echo "配置已写入。服务未运行，下次 bash scripts/start-all.sh 即生效。"
 fi
