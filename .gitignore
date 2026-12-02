@@ -1,0 +1,15 @@
+# 凭证与运行态：任何情况下不进 git
+auths/
+data/
+config/config.json
+.env
+backups/
+*.key
+*.pem
+*.log
+
+# 上游产物 / 本地临时
+work/
+outputs/
+node_modules/
+__pycache__/

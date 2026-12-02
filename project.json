@@ -6,7 +6,7 @@
   "status": "active",
   "summary": "自用级 Trae CN 小号池网关：10 号上限、家宽小主机常开、Tailscale 内网接入、风控止损策略与运维脚本",
   "createdAt": "2026-12-02 13:14:06",
-  "updatedAt": "2026-12-02 13:14:06",
+  "updatedAt": "2026-12-02 13:20:00",
   "layout": [
     "docs",
     "docs\\decisions",
@@ -18,11 +18,11 @@
     "tests"
   ],
   "entrypoints": {
-    "build": null,
-    "test": null,
-    "run": null
+    "build": "docker compose build",
+    "test": "scripts/pool-guard.sh",
+    "run": "scripts/install.sh"
   },
   "git": {
-    "initialized": false
+    "initialized": true
   }
 }

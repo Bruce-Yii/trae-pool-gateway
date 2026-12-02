@@ -1,0 +1,55 @@
+{
+  "listen": ":7864",
+  "api_key": "__API_KEY__",
+  "auth_dir": "./auths",
+  "state_file": "./data/state.json",
+  "default_model": "glm-5.2",
+  "cooldown": {
+    "plan_credit": "12h",
+    "soft_rate": "60s",
+    "soft_rate_max": "2h"
+  },
+  "schedule": {
+    "checkin_hours": [9],
+    "keepalive_hours": [4],
+    "checkin_enabled": false,
+    "keepalive_enabled": true,
+    "balance_refresh_enabled": true,
+    "balance_refresh_minutes": 15
+  },
+  "upstream": {
+    "timeout_seconds": 120,
+    "header_timeout_seconds": 120,
+    "idle_timeout_seconds": 300,
+    "user_agent": "",
+    "client_version": "",
+    "device_brand": "",
+    "os_version": "",
+    "host_discovery": true,
+    "host_discovery_hours": 6,
+    "agent_host": "",
+    "agent_host_intl": "",
+    "max_function": "chat_v3"
+  },
+  "pool": {
+    "max_in_flight": 2,
+    "breaker_threshold": 2,
+    "breaker_cooldown": "30m",
+    "breaker_cooldown_max": "4h",
+    "degrade_threshold": 3,
+    "degrade_cooldown": "10m",
+    "degrade_cooldown_max": "2h",
+    "idle_weight_per_hour": 0.5,
+    "idle_weight_max": 5,
+    "expiring_soon": "168h"
+  },
+  "session_sticky": {
+    "enabled": true,
+    "ttl": "20m",
+    "gc_interval": "5m"
+  },
+  "prompt": {
+    "mode": "passthrough",
+    "file": ""
+  }
+}

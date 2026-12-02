@@ -1,0 +1,29 @@
+services:
+  tw2api:
+    image: ghcr.io/misakano7545/traework2api-panel:${TW2API_TAG:-latest}
+    container_name: trae-pool-gateway
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    # 只绑回环地址：公网直接打不到，tailnet 走 tailscale serve 转发。
+    # 不要改成 "7864:7864"，那等于把号池面板挂到公网上。
+    ports:
+      - "127.0.0.1:7864:7864"
+    volumes:
+      # 号池凭证（每个账号一个文件）——必须持久化，重建容器不丢
+      - ./auths:/app/auths
+      # 运行状态 / 用量 / 冷却表
+      - ./data:/app/data
+      # 读写挂载：面板「配置」页改的就是这一份，挂 :ro 会让保存失败
+      - ./config/config.json:/app/config.json
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7864/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
