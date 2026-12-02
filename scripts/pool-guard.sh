@@ -54,7 +54,24 @@ if [ "$n" -le "$SOFT" ]; then ok "号数 $n / $SOFT"
 elif [ "$n" -le "$MAX" ]; then warn "号数 $n 超过建议上限 $SOFT（硬上限 $MAX）"
 else bad "号数 $n 超过硬上限 $MAX（要更多号：TRAE_POOL_MAX=... 并同步改 docs/04-risk.md）"; fi
 
-# 6. 权限
+# 6. 隐私模式必须开启（租户级设置，逐号校验记录）
+if [ -d auths ] && [ "$(find auths -maxdepth 1 -name "*.json" | wc -l)" -gt 0 ]; then
+  badP=0; unknownP=0
+  for f in auths/*.json; do
+    v="$(jq -r '.account.privacyMode // "missing"' "$f" 2>/dev/null)"
+    case "$v" in
+      true) ;;
+      false) badP=$((badP+1)) ;;
+      *) unknownP=$((unknownP+1)) ;;
+    esac
+  done
+  [ "$badP" -eq 0 ] && ok "没有关闭隐私模式的号" || bad "有 $badP 个号隐私模式为 false（按项目要求必须开）"
+  [ "$unknownP" -gt 0 ] && warn "$unknownP 个号的 auth 文件没记录隐私模式（老文件），重登一次即可补上" || true
+else
+  warn "池子为空，跳过隐私模式检查"
+fi
+
+# 7. 权限
 if [ -d auths ]; then
   p="$(stat -c '%a' auths 2>/dev/null || echo '')"
   [ "$p" = "700" ] && ok "auths/ 权限 700" || warn "auths/ 权限是 ${p:-未知}，建议 700"
@@ -64,7 +81,7 @@ if [ -f config/config.json ]; then
   [ "$p" = "600" ] && ok "config.json 权限 600" || warn "config.json 权限是 ${p:-未知}，建议 600（里面有 api_key）"
 fi
 
-# 7. 凭证没进 git
+# 8. 凭证没进 git
 # 注意：不能用 `git ls-files --error-unmatch a b c` 判——只要有一个路径未被跟踪就整体非零，
 # 而"未被跟踪"恰恰是正确状态，这个写法会永远返回"通过"（假阴性）。
 if git rev-parse --git-dir >/dev/null 2>&1; then

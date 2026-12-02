@@ -163,3 +163,12 @@ node work/relogin-due.js --csv accounts.csv --cycle 13 --max 20
 把账号清单分成 13 组，**每天跑一组**，token 到期时间自然错峰，永远不会出现"全员同时失效"。
 
 运行记录在 `work/login-state.json`（email → 上次登录时间 / uid / 到期），gitignored。
+## 隐私模式（租户级，必须保持开启）
+
+`saas_privacy_mode` 是**租户设置**，不是按号开关：企业控制台开了，底下所有席位（含后续新登录的号）自动继承。
+
+项目要求：**始终保持开启**。落地方式：
+
+- `batch-login.js` 登录后解析回调里的 `userInfo.PrivacyMode`，不是 `true` 就**拒绝写 auths**（除非显式 `--allow-privacy-off`，不建议）
+- `pool-guard.sh` 逐号检查 `auths/*.json` 的 `account.privacyMode`：为 `false` 直接判策略不通过；老文件没记录会给警告，重登一次补上
+- 客户端/网关都改不了这个设置，只有企业管理员在 `console.enterprise.trae.cn` 能切换

@@ -12,7 +12,7 @@
 
 1. **不把凭证写进仓库**：`auths/`、`data/`、`config/config.json`、`*.key`、`*.pem`、`.env` 全部 gitignored，任何情况下不得提交或写进文档示例。
 2. **不加自动化规避检测的能力**：代理池、指纹伪造、请求指纹清洗、批量自动登录脚本，一律不加（理由见 `docs/04-risk.md`）。
-3. **号池上限不能调高**：`scripts/pool-guard.sh` 里的 10/12 是策略，不是默认值。真要改，先改 `docs/04-risk.md` 的论证。
+3. **池子上限调整要留论证**：`scripts/pool-guard.sh` 默认 10/12 软硬上限，可用 `TRAE_POOL_MAX` / `TRAE_POOL_SOFT` 放开；调整前先改 `docs/04-risk.md` 的论证，别只为"能装更多号"而放宽。
 4. **签到保持关闭**：除非有新的实测证据推翻 issue #190 的结论，否则 `schedule.checkin_enabled` 必须是 `false`。
 5. **策略用脚本校验，不靠记性**：改配置后跑 `./scripts/pool-guard.sh`。
 6. **不 fork 上游**：不往仓库里放 `config.json` 副本、不复刻上游部署配置。策略一律写进 `config/policy.jq`；上游字段改名时要让 install **报错**，不许悄悄兼容。升级先跑 `./scripts/upstream-sync.sh`。
@@ -21,6 +21,8 @@
 9. **任何"观测类"功能先问上游**：要加用量看板、告警、账号健康度之前，先确认上游面板/接口是否已有；有就指路，不实现。
 10. **改了守卫或策略必须重建锁**：`scripts/reuse-guard.sh` 或 `config/policy.jq` 任何改动后，跑 `./scripts/upstream-sync.sh --write` 生成新的 `upstream.lock` 并一起提交。锁的意义是让"悄悄放宽规则"这件事必须在 diff 里显形。
 11. **改 install/healthcheck 必须跑场景矩阵**：`bash tests/scenarios.sh`。只跑"顺利安装"一条路径等于没测——第一版就是这么把 8 个 bug 留给用户的。
+
+12. **隐私模式必须开启**：所有企业号入池时 `PrivacyMode` 必须为 `true`。`batch-login.js` 登录后校验，关着直接拒绝入池（除非显式 `--allow-privacy-off`）；`pool-guard.sh` 会检查 auths 里的记录。
 
 ## 本项目的坑
 
