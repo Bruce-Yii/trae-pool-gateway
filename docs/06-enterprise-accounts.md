@@ -145,3 +145,21 @@ Playwright 打开 console.enterprise.trae.cn/authorization?...loginScope=tob&cod
 ```bash
 ./scripts/apply-policy.sh
 ```
+## 池子规模和滚动重登（不是"一次登 550 个"）
+
+**库存 ≠ 并发。** 550 个号是库存，实际进池的只需要覆盖峰值并发：
+
+- 每号 `max_in_flight=2`，20 个号 ≈ 40 并发，够十几个人重度用
+- 建议池子 20~40 个，库存长期留存，用完一批换一批
+- 池子上限可配：`TRAE_POOL_MAX=40 ./scripts/pool-guard.sh`（默认 12）
+
+**滚动重登**（`work/relogin-due.js`，实测）：
+
+```bash
+node work/relogin-due.js --csv accounts.csv --cycle 13 --max 20
+```
+
+规则：状态文件里没有记录、或上次登录超过 13 天的号才会被挑出来，每次最多 20 个。
+把账号清单分成 13 组，**每天跑一组**，token 到期时间自然错峰，永远不会出现"全员同时失效"。
+
+运行记录在 `work/login-state.json`（email → 上次登录时间 / uid / 到期），gitignored。
