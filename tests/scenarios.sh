@@ -40,6 +40,7 @@ new_sandbox() {
   d="$(mktemp -d /tmp/traescene.XXXXXX)"
   cp -a "$REPO_ROOT/." "$d/"
   rm -rf "$d/auths" "$d/data" "$d/app" "$d/backups" "$d/.env" "$d/config/config.json"
+  chmod +x "$d"/scripts/*.sh "$d"/scripts/hooks/* "$d"/tests/*.sh 2>/dev/null || true
   SANDBOXES+=("$d")
   printf '%s' "$d"
 }

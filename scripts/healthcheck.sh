@@ -73,7 +73,7 @@ else
 fi
 
 hdr "策略"
-if ./scripts/pool-guard.sh >/tmp/_pg.out 2>&1; then
+if bash scripts/pool-guard.sh >/tmp/_pg.out 2>&1; then
   ok "pool-guard 通过"
 else
   bad "pool-guard 不通过："

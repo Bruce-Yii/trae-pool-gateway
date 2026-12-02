@@ -92,8 +92,8 @@ else
 fi
 
 # ---------- 硬闸 ----------
-./scripts/reuse-guard.sh || die "复用纪律校验不通过，拒绝启动"
-./scripts/pool-guard.sh  || die "策略校验不通过，拒绝启动"
+bash scripts/reuse-guard.sh || die "复用纪律校验不通过，拒绝启动"
+bash scripts/pool-guard.sh  || die "策略校验不通过，拒绝启动"
 
 # ---------- 启动 ----------
 INSTALL_DIR="$(pwd)"

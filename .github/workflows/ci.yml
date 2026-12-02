@@ -18,6 +18,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq jq curl openssl tar coreutils python3
 
+      - name: 统一可执行位
+        run: chmod +x scripts/*.sh scripts/hooks/* tests/*.sh
+
       - name: 场景矩阵
         run: bash tests/scenarios.sh
 
@@ -32,6 +35,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq jq shellcheck
+
+      - name: 统一可执行位
+        run: chmod +x scripts/*.sh scripts/hooks/* tests/*.sh
 
       - name: 复用守卫（不重造上游）
         run: bash scripts/reuse-guard.sh
