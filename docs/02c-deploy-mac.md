@@ -125,7 +125,10 @@ python3 -c 'import plistlib; print(plistlib.load(open("deploy/com.trae.pool-gate
 - [ ] 系统设置里关掉自动更新重启
 - [ ] 重启 Mac 后服务自动恢复（`RunAtLoad` + `KeepAlive`）
 
-### 沙箱已验证（2026-12-04，`work/fix-macos/REPORT.md`）
+### 沙箱已验证（2026-12-04）
+
+> 复现材料在 `work/fix-macos/`（`work/` 是 gitignored，未进仓库）：假 `uname`/`go`/`launchctl` +
+> "残缺 PATH"，在任意 Linux/WSL 上就能重跑，不需要 Mac 和 Go 工具链。
 
 - [x] 修前复现卡点 A（`jq: error` + 0 字节 config）、卡点 B（硬闸拒绝）、卡点 C（plist 解析失败）
 - [x] 修后 `bash scripts/install.sh`（模拟 macOS）`rc=0`，`/healthz` 200，config 合法
