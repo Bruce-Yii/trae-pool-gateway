@@ -24,20 +24,38 @@
   - D-03：**签到必须关**（依据：issue #190，BLOCKED 集中在签到链路）
   - D-04：**三进程分离**，改面板只重启 7866，不动模型链路（依据：会话 12-03 03:57 用户指出"为什么改面板要懂网关啊"）
   - D-05：**计费按 token × 官方单价**，不用 `credits × 0.08`（依据：官方 xlsx 逐位验证，误差 3e-7）
-  - D-09：**`credits` 与金额「不可换算」——这是上游源码的明文约束**
-    上游 `internal/pool/pool.go` 注释原文：
-    > 额度口径：上游两份计费体系字段不同名也**不可换算**。
-    > 关键约束：两种单位不可换算，任何把它们相加/比较的地方都是 bug。
+  - D-09：**「40 元」和「500 积分」是两套独立体系，上游网关只返回后者**
+    实测两份上游报文（`work/upstream-src/internal/upstream/testdata/`）：
 
-    上游 `internal/upstream/client.go` 字段定义：
+    **国内报文**（`ent_usage-cn.json`）：
+    ```json
+    {
+      "is_credits_billing": true,
+      "usage_summary": { "total_amount": 5900, "consumed_amount": 434.19 },
+      "user_entitlement_pack_list": [
+        { "display_desc": "老用户福利",   "quota": {"credits_limit": 4000} },
+        { "display_desc": "每月登录赠送", "quota": {"credits_limit": 500} },
+        { "display_desc": "签到奖励",     "quota": {"credits_limit": 100} } × N
+      ]
+    }
     ```
-    CreditsLimit     float64 `json:"credits_limit"`      // 积分
-    BasicUsageLimit  float64 `json:"basic_usage_limit"`  // 国际版美元额度（Free plan=1=$1，Pro=20）
-    BonusUsageLimit  float64 `json:"bonus_usage_limit"`  // 赠送额度
-    ```
+    **国内报文里没有 `basic_usage_limit` 这个键。**
 
-    **所以 `credits × 0.08` 不是"算错"，是违反了上游的架构约束。**
-    面板只该按口径分显示：`credits` 显示积分，`basic_usage` 显示元。
+    **国际报文**（`ent_usage-intl.json`）：
+    ```json
+    { "is_dollar_usage_billing": true,
+      "quota": { "basic_usage_limit": 1, "credits_limit": 0 } }
+    ```
+    **国际版 `credits_limit` 恒 0，用的是 `basic_usage_limit`（$1）。**
+
+    **结论**：
+    | | 数据源 | 单位 | 上游网关能看到吗 |
+    |---|---|---|---|
+    | 40 元 | 企业管理员后台（官方 xlsx） | 元 | ❌ **拿不到** |
+    | 500 积分 | 个人积分包「每月登录赠送」 | 积分 | ✅ 返回 |
+
+    **要算「40 元用了多少」只能靠 token × 单价 × 0.5**，因为上游不返回这个数据，
+    官方 API 又需要管理员权限（拿不到）。
 
   - D-08：**三层额度是三个不同的东西，不能混**（依据：上游二进制结构体 + 官方文档消耗顺序）
     ```
