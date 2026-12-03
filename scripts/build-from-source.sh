@@ -48,6 +48,16 @@ mkdir -p app data
 install -m 755 "$TMP/tw2api" app/tw2api
 [ -x app/tw2api ] || die "app/tw2api 不可执行"
 
+# 上游 config.example.json 是配置 schema 的唯一真相（AGENTS.md 第 6 条：不复制 schema，
+# 自己抄一份必然漂移）。Linux 路径由 release tar 包自带这个文件；源码构建路径没有 tar 包，
+# 必须从源码树里搬一份出来，否则 install.sh 的 policy.jq 补丁没有输入
+# —— 结果就是 `jq: error: Could not open file app/config.example.json` 加一个 0 字节的
+# config/config.json，安装 100% 失败且没人知道为什么。
+[ -f "$TMP/src/config.example.json" ] \
+  || die "上游源码里没有 config.example.json（模板位置变了：先跑 scripts/upstream-sync.sh 核对，不要猜）"
+install -m 644 "$TMP/src/config.example.json" app/config.example.json
+say "已带出 config.example.json（$(wc -c < app/config.example.json | tr -d ' ') 字节，来自 $VERSION）"
+
 BINSHA="$(shasum -a 256 app/tw2api 2>/dev/null | cut -d' ' -f1 || sha256sum app/tw2api | cut -d' ' -f1)"
 jq -n --arg ver "$VERSION" --arg commit "$COMMIT" --arg sha "$BINSHA" \
       --arg os "$(uname -s | tr '[:upper:]' '[:lower:]')" --arg arch "$(uname -m)" \

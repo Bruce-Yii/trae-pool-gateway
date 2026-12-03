@@ -181,10 +181,16 @@ else
   if [ ! -x app/tw2api ]; then
     bad "缺少 app/tw2api —— 二进制是必需产物，不存在不等于合法"
   else
-    actual="$(sha256sum app/tw2api 2>/dev/null | cut -d' ' -f1)"
+    # macOS 没有 sha256sum（只有 shasum），用 file_sha 兜底：否则 actual 恒为空 → 永远 ✗
+    actual="$(file_sha app/tw2api 2>/dev/null)"
+
+    # 平台判定：上游只发 linux/windows 产物。darwin 上装的一定是源码构建，判据完全不同。
+    OS_NAME="$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    lock_tag="$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
 
     # 情形一：源码级构建（有 sourceBuild 声明）
     src_hash="$(sed -n 's/.*"builtSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
+    src_tag="$(sed -n 's/.*"baseTag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
 
     # 情形二：官方 release（有 installed.json）
     rel_hash=""
@@ -192,7 +198,27 @@ else
       rel_hash="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' data/installed.json | head -1)"
     fi
 
-    if [ -n "$src_hash" ] && [ "$actual" = "$src_hash" ]; then
+    if [ "$OS_NAME" = "darwin" ]; then
+      # darwin 上 sourceBuild.builtSha256 是 Linux 补丁构建的哈希，跨平台不可比
+      # （同一份源码在不同 Go 版本/架构上编出的二进制本来就不同；钉一个本机算出来的
+      #  哈希等于自欺）。所以 darwin 钉三件真能核对的事：
+      #   ① 锁显式声明 sourceBuild 且 baseTag == tag（不是悄悄本机乱编）
+      #   ② 装的是源码构建，构建版本 == 锁的 tag
+      #   ③ 磁盘二进制 == 构建记录（防装完被替换）
+      isrc="$(sed -n 's/.*"source"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' data/installed.json 2>/dev/null | head -1)"
+      iv="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' data/installed.json 2>/dev/null | head -1)"
+      if [ "$isrc" != "git" ]; then
+        bad "darwin 上装的不是源码构建（data/installed.json 没有 source=git）—— 无从与锁对账"
+      elif [ -z "$src_tag" ] || [ "$src_tag" != "$lock_tag" ]; then
+        bad "锁没声明 sourceBuild（baseTag=${src_tag:-空} ≠ tag=$lock_tag）：源码构建必须先声明再装"
+      elif [ "$iv" != "$lock_tag" ]; then
+        bad "构建源版本与锁不一致（installed=${iv:-空} 锁=$lock_tag）"
+      elif [ -n "$rel_hash" ] && [ "$actual" = "$rel_hash" ]; then
+        ok "源码构建产物与构建记录一致（tag=$iv，锁已声明 sourceBuild）"
+      else
+        bad "app/tw2api 与构建记录哈希不符（二进制被换过？重跑 scripts/install.sh）"
+      fi
+    elif [ -n "$src_hash" ] && [ "$actual" = "$src_hash" ]; then
       ok "二进制与锁的 sourceBuild 一致（源码级构建，补丁在位）"
     elif [ -n "$rel_hash" ] && [ "$actual" = "$rel_hash" ]; then
       ok "二进制与锁的 release 一致（官方产物）"
@@ -212,13 +238,14 @@ fi
 hdr "10. 守卫与策略未被静默改动"
 if [ ! -f upstream.lock ]; then
   bad "缺少 upstream.lock（跑 scripts/upstream-sync.sh --write 生成）"
-elif ! command -v sha256sum >/dev/null 2>&1; then
-  warn "没有 sha256sum，跳过自校验"
+elif ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  # macOS 没有 sha256sum 但有 shasum。原先只认 sha256sum，等于在 macOS 上把自校验整条跳过。
+  warn "既没有 sha256sum 也没有 shasum，跳过自校验"
 else
   want_guard="$(sed -n 's/.*"guardSha256":[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
   want_policy="$(sed -n 's/.*"policySha256":[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
-  got_guard="$(sha256sum "$SELF" | cut -d' ' -f1)"
-  got_policy="$(sha256sum config/policy.jq | cut -d' ' -f1)"
+  got_guard="$(file_sha "$SELF")"
+  got_policy="$(file_sha config/policy.jq)"
   if [ -n "$want_guard" ] && [ "$want_guard" = "$got_guard" ]; then
     ok "守卫未被改动"
   else

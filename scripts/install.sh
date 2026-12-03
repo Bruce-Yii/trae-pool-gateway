@@ -56,10 +56,17 @@ VERSION="$(grep -E '^TW2API_VERSION=' .env | head -1 | cut -d= -f2 | tr -d '"'\'
 [ -n "$VERSION" ] || die ".env 里没有 TW2API_VERSION"
 [ "$VERSION" = "latest" ] && die "TW2API_VERSION 不能是 latest"
 [ -f upstream.lock ] || die "缺少 upstream.lock"
-WANT_SHA="$(jq -r --arg k "linux-$ARCH" '.release[$k] // empty' upstream.lock)"
-[ -n "$WANT_SHA" ] || die "upstream.lock 里没有 linux-$ARCH 的哈希，先跑 scripts/upstream-sync.sh --write"
 say "上游版本：$VERSION  架构：$ARCH"
-say "期望哈希：$WANT_SHA"
+if [ "$OS" = "linux" ]; then
+  WANT_SHA="$(jq -r --arg k "linux-$ARCH" '.release[$k] // empty' upstream.lock)"
+  [ -n "$WANT_SHA" ] || die "upstream.lock 里没有 linux-$ARCH 的哈希，先跑 scripts/upstream-sync.sh --write"
+  say "期望哈希：$WANT_SHA"
+else
+  # macOS 没有官方产物可校验：安装物的可信度来自「源码构建自钉死的 tag」，
+  # 由 reuse-guard 第 9 条的 darwin 分支核对（build 源 + 磁盘二进制自洽）。
+  WANT_SHA=""
+  say "macOS：不走 release 哈希（上游未发 darwin 包，安装物由源码构建决定）"
+fi
 
 # ---------- 目录 ----------
 mkdir -p auths data config backups app
@@ -102,20 +109,40 @@ STARTED_FROM="release"
 fi
 
 # ---------- 配置：上游 example + 策略补丁 ----------
-if [ -f config/config.json ]; then
+# 输入固定是 app/config.example.json：上游 schema 的唯一真相。
+#   Linux  ：release tar 包自带（app/ 是解包目录）
+#   macOS  ：scripts/build-from-source.sh 从源码树搬出来
+# 缺了就是安装流程坏了，要在这里当场说清楚，不能等 jq 报 "Could not open file" 再留下一个
+# 0 字节的 config.json —— 那个文件会被下一次运行当成"配置已存在"保留下来，坏得更隐蔽。
+EXAMPLE="app/config.example.json"
+if [ ! -s "$EXAMPLE" ]; then
+  die "缺少 $EXAMPLE（上游配置模板）
+     Linux：release 包解包不完整，重跑 scripts/install.sh
+     macOS：源码构建没带出模板，重跑 scripts/build-from-source.sh"
+fi
+
+gen_config() {
+  local tmp="config/.config.json.$$"
+  [ -f "$EXAMPLE" ] || die "缺少 $EXAMPLE"
+  API_KEY="$(openssl rand -hex 24)"
+  # 先写临时文件再原子替换：jq 中途失败不会留下半截文件，也不会破坏已有配置
+  jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq "$EXAMPLE" > "$tmp" \
+    || { rm -f "$tmp"; die "策略补丁失败（上游 schema 变了？跑 scripts/upstream-sync.sh）"; }
+  mv "$tmp" config/config.json
+  chmod 600 config/config.json
+}
+
+if [ -s config/config.json ] && jq -e . config/config.json >/dev/null 2>&1; then
   say "config/config.json 已存在，保留（重建加 --force）"
   if [ "$FORCE" -eq 1 ]; then
-    API_KEY="$(openssl rand -hex 24)"
-    jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq app/config.example.json > config/config.json \
-      || die "策略补丁失败（上游 schema 变了？跑 upstream-sync.sh）"
-    chmod 600 config/config.json
+    gen_config
     say "已按 --force 重新生成配置（旧 api_key 失效）"
   fi
 else
-  API_KEY="$(openssl rand -hex 24)"
-  jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq app/config.example.json > config/config.json \
-    || die "策略补丁失败（上游 schema 变了？跑 upstream-sync.sh）"
-  chmod 600 config/config.json
+  if [ -f config/config.json ]; then
+    warn "config/config.json 为空或不是合法 JSON（上次安装中途失败留下的），重新生成"
+  fi
+  gen_config
   say "已生成 config/config.json"
 fi
 
