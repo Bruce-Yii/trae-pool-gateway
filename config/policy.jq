@@ -25,8 +25,12 @@ setv(["api_key"]; $api_key)
 # 且签到是设备维度，同机多号必然顶掉。
 | setv(["schedule", "checkin_enabled"]; false)
 
-# 保活：只刷 token，不做签到
-| setv(["schedule", "keepalive_enabled"]; true)
+# 保活：必须关。
+# 企业号的 refreshToken 绑设备，网关侧 refresh 必然 401（session_dead），
+# 上游对 session_dead 计数，累计 3 次直接把号 disabled（丢出池子）。
+# 2026-12-04 实测：10 个号各累计到 1，再保活 2 轮全池全灭。
+# token 有效期内直接跑即可，过期就重新登录。
+| setv(["schedule", "keepalive_enabled"]; false)
 | setv(["schedule", "keepalive_hours"]; [4])
 
 # 余额刷新放慢，减少上游请求密度
