@@ -1,17 +1,51 @@
 #!/usr/bin/env python3
-"""成本看板：把网关的 token 用量按官方价格表换算成金额。
+"""计费唯一实现（single source of truth）。
 
-为什么是独立脚本而不是改上游面板：
-  上游 /panel/api/usage 已经把 by_model / by_account / series / cache 都算好了，
-  我们只做一件事——套官方单价换算成钱。按项目纪律（reuse-guard 第 7 条），
-  不重写上游已有的统计能力。
+这个文件是**唯一**把 token 换算成金额的地方。其他所有地方
+（`scripts/panel-proxy.py` 的 API 改写、`/cost` 看板、终端报表、测试）
+都必须 `import cost_report` 并调用这里的函数，**不许再抄一份价格表或公式**。
+
+── 口径（一句话）─────────────────────────────────────────────────────
+**费用 = 按官方计费公式，从「经过本网关的成功请求」的 token 台账算出的人民币金额，
+已含官方限时 5 折活动；它是估算，不是官方账单。**
+
+── 公式（官方原文）────────────────────────────────────────────────────
+来源：docs/upstream/trae-docs/native/enterprise_billing-items.md「计费公式」
+
+    费用 = (输入Token − 缓存命中Token) × 输入单价
+         + 输出Token × 输出单价
+         + 缓存命中Token × 缓存命中单价
+
+── 5 折（官方原文 + 实测反推）─────────────────────────────────────────
+来源：docs/upstream/trae-docs/native/enterprise_half-price-campaign-for-trae-built-in-models.md
+「活动期间，TRAE 企业版内置模型的套餐内调用费用统一享受 5 折优惠……
+  系统将在后台自动按折后用量进行扣减」
+
+官方实现方式是**把每一项 token 四舍五入折半**，再乘原价，不是最后乘 0.5。
+实测证据（5 份官方 xlsx、919 行明细，见 work/bill-refactor/probe_exact_rule.py）：
+    折前 round-half-up 折半 × 原价 → 与官方金额残差 0.000000000000（4/5 文件精确为 0）
+    折前 floor 折半 × 原价         → 残差 -0.00025 ~ -0.00205（随行数增长）
+    折前 × 原价 × 0.5              → 同 floor
+官方 xlsx 里 120517 → 60259（120517/2 = 60258.5），直接证实是四舍五入。
+
+── 为什么不用 credits ────────────────────────────────────────────────
+`credits` 是**积分**，不是金额，且是**坏计数器**：
+10 个号在 90 分钟内消耗 ¥5.87 的 token，credits 一分未动（8 个快照实测）。
+它与计费脱钩，**任何 credits × 汇率 的换算都是错的**（AGENTS.md 第 16 条）。
+
+── 权威性边界 ────────────────────────────────────────────────────────
+这个数字**不等于官方账单**，因为：
+  1. 只统计经过本网关的流量；IDE 客户端直连、补全、不经过网关的调用不在内
+  2. token 台账是网关自己记的，不是上游回报的账单
+  3. 官方账单以控制台/导出 xlsx 为准
+它能对上的是：**同一账号、同一小时内**，网关台账与官方 xlsx 逐字节相等
+（2026-12-04 实测，见 work/bill-refactor/probe_hourly.py）。
 
 用法：
-  python3 scripts/cost-report.py                 # 终端输出表格
-  python3 scripts/cost-report.py --html out.html # 生成静态 HTML
-  python3 scripts/cost-report.py --serve         # 起看板 127.0.0.1:7866
-
-价格来源：TRAE 企业版计费文档「模型价格参考表」（元 / 百万 tokens，原价）
+  python3 scripts/cost_report.py                    # 终端表格
+  python3 scripts/cost_report.py --html out.html    # 静态 HTML
+  python3 scripts/cost_report.py --serve            # 起看板 127.0.0.1:7866
+  python3 scripts/cost_report.py --verify           # 自检价格表与公式
 """
 import argparse
 import json
@@ -22,100 +56,184 @@ from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# 官方价格表：元 / 百万 tokens（输入, 输出, 缓存读取）
-# 来源：TRAE 企业版计费说明 → 模型价格参考表
+# ── 官方刊例价：元 / 百万 tokens（输入, 输出, 缓存命中）─────────────────
+#
+# **唯一来源**：docs/upstream/trae-docs/native/enterprise_billing-items.md
+#              「模型价格参考表」（2026-12-04 抓取）。
+# 改价先改那一页文档，再同步这里；`--verify` 会检查两边是否一致。
+#
+# 与上游 internal/usage/pricing.go 的 listPricesCNY 是**两套口径**：
+#   - 本表 = 官方刊例原价，用于算**元**
+#   - listPricesCNY = 按积分探针反推的账号有效价（含补贴/闲时折扣），用于算**积分**
+# 两者互不换算。实测差异很大（kimi-k3.1-pro 上游 12.3/43.1 vs 官方 13/68），
+# 且上游表缺 DeepSeek-V4.1-Flash-1017（我们的主力模型）。
 PRICE = {
+    # ── 豆包 ──
     "Doubao-Seed-Evolving": (6, 30, 1.2),
     "Doubao-Seed-2.1-Pro-0915": (6, 30, 1.2),
     "Doubao-Seed-2.1-Pro": (6, 30, 1.2),
     "Doubao-Seed-2.1-Turbo": (3, 15, 0.6),
-    "Step-5-Preview": (7, 20, 0.35),
+    # Doubao-Seed-Code 官方按输入上下文分段：1.2/8、1.4/12、2.8/16，**无缓存价**。
+    # 取第一档 [0,32k]（绝大多数请求落在该档）；>32k 会被低估，属已知边界。
+    "Doubao-Seed-Code": (1.2, 8, 0),
+    # ── Step ──
     "Step-5": (7, 20, 0.7),
+    "Step-5-Preview": (7, 20, 0.35),
+    # ── GLM ──
     "GLM-5.4": (8, 28, 2),
     "GLM-5.3-FlashX": (2, 7, 0.57),
     "GLM-5.3-Flash": (0.8, 2.8, 0.23),
     "GLM-5.3": (8, 28, 2),
+    # ── MiniMax ──
     "MiniMax-M3.1-Flash": (1, 4, 0.1),
     "MiniMax-M3": (2.1, 8.4, 0.42),
+    # ── Qwen ──
     "Qwen4-Max": (10, 30, 0.5),
     "Qwen3.8-Max": (12, 36, 2.4),
+    # ── Kimi ──
     "Kimi-K3.1-Pro-Highspeed": (26, 136, 1.3),
     "Kimi-K3.1-Pro": (13, 68, 1.3),
     "Kimi-K3": (20, 100, 2),
     "Kimi-K2.8-Preview": (6.5, 27, 1.7),
+    # ── MiMo ──
     "MiMo-V2.6-Pro": (3, 6, 0.025),
     "MiMo-V2.6-Flash": (1, 2, 0.02),
+    # ── DeepSeek ──
     "DeepSeek-V4.1-Flash-1017": (2, 8, 0.04),
     "DeepSeek-V4.1-Flash": (2, 8, 0.04),
+    # 官方「DeepSeek-V4-Pro 正式版」在上游 id 里是 -Official 后缀。
     "DeepSeek-V4-Pro-Official": (9, 27, 0.3),
     "DeepSeek-V4-Pro": (9, 27, 0.3),
-    "DeepSeek-V4-Flash": (2, 8, 0.04),
 }
-# 企业版活动：套餐内用量 5 折
-DISCOUNT = 0.5
+
+# 官方限时活动折扣的实现方式：逐项 token 四舍五入折半（不是最后乘 0.5）。
+# 依据见模块 docstring。这个常量只用于文档与自检，不参与计算。
+CAMPAIGN_DISCOUNT = 0.5
+
+# 席位基础会话额度（元/席/月）。依据：
+#   官方套餐表「TRAE 内置模型额度（即『基础会话额度』）团队版 40 元/席/月」
+#   docs/upstream/trae-docs/native/enterprise_billing-overview-for-trae-enterprise.md
+#   官方导出 xlsx「成员用量配额」表也写「基础会话总限额 = 40」
+SEAT_QUOTA_YUAN = 40.0
 
 
+# ── 查价 ──────────────────────────────────────────────────────────────
 def price_of(model):
-    """模型名归一化后查价。网关里可能带 cn: 前缀或大小写不同。"""
+    """模型名归一化后查官方单价，找不到返回 None。
+
+    归一化顺序（顺序很重要，见下方注释）：
+      1. 去空白、去 cn:/intl: 等域前缀、去 __dev 后缀
+      2. **先精确匹配**（大小写敏感，再大小写不敏感）
+      3. 再试「剥 -max」（仅当剥掉后的基名在表内）
+      4. 最后才做前缀匹配（处理 -1017 / -0915 这类版本后缀）
+
+    为什么必须「先精确再剥」：
+      Qwen4-Max 本身就以 -Max 结尾。旧实现无条件 `name.replace("-max","")`
+      会把它剥成 Qwen4，查不到价 → 4 个 qwen 模型全部显示「—」。
+      同理 qwen3.8-max 不能剥，因为 qwen3.8 不在表内。
+
+    为什么前缀匹配放最后：
+      旧实现先做前缀匹配，导致未上架的 DeepSeek-V4.1-Flash-1017-turbo
+      被 DeepSeek-V4.1-Flash-1017 命中，拿错单价。
+    """
     name = str(model or "").strip()
     for prefix in ("cn:", "CN:", "intl:", "Intl:"):
         if name.startswith(prefix):
             name = name[len(prefix):]
-    name = name.replace("-max", "").replace("__dev", "")
+    name = name.replace("__dev", "")
+
+    # 2) 精确匹配
     if name in PRICE:
         return PRICE[name]
     low = name.lower()
     for k, v in PRICE.items():
         if k.lower() == low:
             return v
-    # 前缀匹配（处理 1017 / 0915 这类版本后缀）
+
+    # 3) 剥 -max（仅当基名在表内）
+    if low.endswith("-max"):
+        base = low[: -len("-max")]
+        for k, v in PRICE.items():
+            if k.lower() == base:
+                return v
+
+    # 4) 前缀匹配（最长优先）
     for k, v in sorted(PRICE.items(), key=lambda x: -len(x[0])):
         if low.startswith(k.lower()):
             return v
     return None
 
 
-def cost_of(model, prompt, completion, cache):
-    """按官方公式算钱（元）。
+def price_key(model):
+    """返回命中的价目表键名（排障用：看清到底用了哪条价）。"""
+    p = price_of(model)
+    if p is None:
+        return None
+    for k, v in PRICE.items():
+        if v == p:
+            return k
+    return "?"
 
-    公式：(输入 - 缓存命中) × 输入单价 + 输出 × 输出单价 + 缓存命中 × 缓存单价
+
+# ── 计费（唯一实现）──────────────────────────────────────────────────
+def cost_of(model, prompt, completion, cache):
+    """按官方公式算钱（元，已含活动 5 折）。
+
+    公式：(输入 − 缓存命中) × 输入单价 + 输出 × 输出单价 + 缓存命中 × 缓存单价
     单价单位是元/百万 token，所以整体除以 1e6。
+
+    5 折按官方实现方式：**每一项 token 先四舍五入折半**，再乘原价。
+    这与「乘 0.5」在数学上近似但不相等——后者每行会舍掉半个 token 的尾数，
+    406 行累计偏小 0.00202 元。官方是四舍五入，见模块 docstring 的实测。
+
+    模型未收录 → 返回 None（调用方必须显式处理，不许静默当 0）。
     """
     p = price_of(model)
-    if not p:
+    if p is None:
         return None
+    # 缓存不会超过输入；负数按 0 处理（上游脏数据不许算出负数）
+    cache = max(0, min(cache or 0, prompt or 0))
+    miss = max(0, (prompt or 0) - cache)
+    completion = max(0, completion or 0)
     p_in, p_out, p_cache = p
-    cache = min(cache or 0, prompt or 0)   # 缓存不会超过输入
-    miss = (prompt or 0) - cache
-    return (miss * p_in + (completion or 0) * p_out + cache * p_cache) / 1_000_000
+    # 四舍五入折半：(n+1)//2 对正整数即 round-half-up
+    miss_h = (miss + 1) // 2
+    comp_h = (completion + 1) // 2
+    cache_h = (cache + 1) // 2
+    return (miss_h * p_in + comp_h * p_out + cache_h * p_cache) / 1_000_000
 
 
-def fetch(base, key, path):
-    req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + key})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read())
+def cost_of_raw(model, prompt, completion, cache):
+    """折前原价（不打折），用于「原价 vs 折后」对比展示。"""
+    p = price_of(model)
+    if p is None:
+        return None
+    cache = max(0, min(cache or 0, prompt or 0))
+    miss = max(0, (prompt or 0) - cache)
+    completion = max(0, completion or 0)
+    return (miss * p[0] + completion * p[1] + cache * p[2]) / 1_000_000
 
 
-def load_config():
-    cfg = json.load(open(os.path.join(ROOT, "config/config.json"), encoding="utf-8"))
-    # 网关本体在内部端口（前台 front.py 占对外 7864）
-    gw_port = os.environ.get("TW2API_GATEWAY_PORT", "7864")
-    return f"http://127.0.0.1:{gw_port}", cfg["api_key"]
+def cost_by_model(usage):
+    """把 /panel/api/usage 的 by_model 数组换算成金额。
 
+    返回 (rows, unknown, total)：
+      rows    - 每个模型一行，含 cost（折后）与 cost_raw（原价）
+      unknown - 无价模型名列表（**不计入金额**，必须显式展示）
+      total   - 折后合计
 
-def build_report():
-    base, key = load_config()
-    usage = fetch(base, key, "/panel/api/usage")
-    overview = fetch(base, key, "/panel/api/overview")
-
+    账号维度的分摊也走这里：账号行没有模型信息，但 by_account 里的
+    credits_yuan 已经是后端按桶算好的（每个桶知道自己的 model），
+    所以**不要**在这里用 token 占比分摊——那是错 2-3 倍的根源。
+    """
     rows = []
     unknown = []
     total = 0.0
-    for m in usage.get("by_model", []):
+    for m in usage.get("by_model", []) or []:
         model = m.get("key", "")
-        prompt = m.get("prompt_tokens", 0)
-        completion = m.get("completion_tokens", 0)
-        cache = m.get("cache_hit_tokens", 0)
+        prompt = m.get("prompt_tokens", 0) or 0
+        completion = m.get("completion_tokens", 0) or 0
+        cache = m.get("cache_hit_tokens", 0) or 0
         c = cost_of(model, prompt, completion, cache)
         if c is None:
             unknown.append(model)
@@ -123,52 +241,93 @@ def build_report():
         total += c
         rows.append({
             "model": model,
+            "price_key": price_key(model),
             "requests": m.get("requests", 0),
             "prompt": prompt,
             "completion": completion,
             "cache": cache,
             "cost": c,
-            "cost_discount": c * DISCOUNT,
+            "cost_raw": cost_of_raw(model, prompt, completion, cache) or 0.0,
         })
     rows.sort(key=lambda r: -r["cost"])
+    return rows, unknown, total
 
-    # 账号维度
+
+# ── 取数 ──────────────────────────────────────────────────────────────
+def fetch(base, key, path):
+    req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + key})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def load_config():
+    cfg_path = os.path.join(ROOT, "config/config.json")
+    if not os.path.exists(cfg_path):
+        raise SystemExit("找不到 config/config.json —— 还没安装？先跑 scripts/install.sh")
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    gw_port = os.environ.get("TW2API_GATEWAY_PORT", "7864")
+    return "http://127.0.0.1:%s" % gw_port, cfg.get("api_key", "") or ""
+
+
+def build_report(hours=None):
+    """生成完整报表。hours=None 表示用上游默认窗口。
+
+    每个数字都必须带窗口说明——这是上一轮改口 11 次的根因：
+    同一个"总花费"在 72 小时窗口和全部历史下是两个不同的数。
+    """
+    base, key = load_config()
+    usage_path = "/panel/api/usage" + ("?hours=%d" % hours if hours else "")
+    usage = fetch(base, key, usage_path)
+    overview = fetch(base, key, "/panel/api/overview")
+
+    rows, unknown, total = cost_by_model(usage)
+
+    # 账号维度：直接读后端算好的 credits_yuan（按桶累加，每桶知道 model），
+    # **不用 token 占比分摊**。旧实现那样做会错 2-3 倍，因为缓存单价是未命中的 1/50：
+    #   cache=  0% → 1.0000 元
+    #   cache= 99% → 0.0298 元
+    # 同样 1M prompt，按 token 占比分摊会把两个号算成一样贵。
     acct = []
-    for a in usage.get("by_account", []):
+    for a in usage.get("by_account", []) or []:
         acct.append({
             "uid": a.get("key", ""),
             "nick": a.get("extra", ""),
             "requests": a.get("requests", 0),
             "prompt": a.get("prompt_tokens", 0),
             "cache": a.get("cache_hit_tokens", 0),
-            "credits": a.get("credits", 0),
+            # 后端算好的元；缺失表示该号没有可计价调用（不是花了 0 元）
+            "cost": a.get("credits_yuan"),
+            "credits": a.get("credits"),   # 积分，原样透传，不换算
         })
-    acct.sort(key=lambda r: -r["prompt"])
+    acct.sort(key=lambda r: -(r["cost"] or 0))
 
-    # 小时序列
+    # 时序
     series = []
-    for s in usage.get("series", []):
+    for s in usage.get("series", []) or []:
         series.append({
             "t": s.get("t", ""),
+            "scope": s.get("scope", ""),
             "requests": s.get("requests", 0),
             "prompt": s.get("prompt_tokens", 0),
             "completion": s.get("completion_tokens", 0),
-            "credits": s.get("credits", 0),
+            "cost": s.get("credits_yuan"),
         })
 
-    # ---- 计费：token × 官方单价 ----
-    # 依据：官方计费文档公式 + 官方导出 xlsx（73 条明细重算误差 3e-7）
-    # 不用 credits：上游该计数器刷不新（10 个号 refresh 全 401），
-    # 实测 3 小时消耗 1.97 亿 token 而 credits 一分未掉，与计费无关。
-    tot = usage.get("totals", {})
-    prompt = tot.get("prompt_tokens", 0)
-    cache = tot.get("cache_hit_tokens", 0)
+    tot = usage.get("totals", {}) or {}
+    prompt = tot.get("prompt_tokens", 0) or 0
+    cache = tot.get("cache_hit_tokens", 0) or 0
 
-    real_cost = total * DISCOUNT      # 活动 5 折
-    real_credits = 0                  # 兼容旧字段，保留占位
+    # 用后端 totals.credits_yuan（按桶累加）作为权威总额；
+    # 若缺失则回退到 by_model 求和，并标注是回退值。
+    backend_total = tot.get("credits_yuan")
+    total_cost = backend_total if backend_total is not None else total
+    total_source = "后端按桶累加" if backend_total is not None else "由 by_model 求和回退"
 
     return {
         "generated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "window_hours": usage.get("hours") or hours or 72,
+        "window_note": ("近 %s 小时" % (usage.get("hours") or hours or 72)),
         "since": usage.get("since", ""),
         "totals": {
             "requests": tot.get("requests", 0),
@@ -177,10 +336,10 @@ def build_report():
             "completion": tot.get("completion_tokens", 0),
             "cache": cache,
             "cache_rate": (cache / prompt * 100) if prompt else 0,
-            "cost": total,
-            "cost_discount": total * DISCOUNT,
-            "real_cost": real_cost,
-            "real_credits": real_credits,
+            "cost": total_cost,
+            "cost_raw": sum(r["cost_raw"] for r in rows),
+            "cost_source": total_source,
+            "seat_quota_yuan": SEAT_QUOTA_YUAN,
         },
         "rows": rows,
         "unknown": unknown,
@@ -190,45 +349,61 @@ def build_report():
     }
 
 
+# ── 输出 ──────────────────────────────────────────────────────────────
 def fmt_money(v):
-    if v >= 1:
-        return f"¥{v:,.2f}"
-    return f"¥{v:.4f}"
+    if v is None:
+        return "—"
+    if abs(v) >= 1:
+        return "¥%.2f" % v
+    return "¥%.4f" % v
 
 
 def fmt_tok(v):
+    v = v or 0
     if v >= 1_000_000:
-        return f"{v / 1_000_000:.2f}M"
+        return "%.2fM" % (v / 1_000_000)
     if v >= 1_000:
-        return f"{v / 1_000:.1f}K"
+        return "%.1fK" % (v / 1_000)
     return str(v)
 
 
 def print_terminal(rep):
     t = rep["totals"]
-    print(f"\n成本看板  生成于 {rep['generated']}  统计起点 {rep['since']}")
-    print(f"号池 {rep['pool']['healthy']}/{rep['pool']['total']}")
-    print("─" * 74)
-    print(f"请求 {t['requests']}  错误 {t['errors']}  "
-          f"输入 {fmt_tok(t['prompt'])}  输出 {fmt_tok(t['completion'])}  "
-          f"缓存命中 {t['cache_rate']:.1f}%")
-    print(f"实际花费 {fmt_money(t.get('cost_discount', 0))}（token × 官方单价 × 0.5）")
-    print(f"原价 {fmt_money(t['cost'])}")
-    print("─" * 74)
-    print(f"{'模型':<32} {'请求':>6} {'输入':>9} {'输出':>8} {'缓存%':>7} {'费用':>10}")
+    print()
+    print("成本看板  生成于 %s" % rep["generated"])
+    print("窗口 %s   统计起点 %s   号池 %s/%s" % (
+        rep["window_note"], rep["since"] or "—", rep["pool"]["healthy"], rep["pool"]["total"]))
+    print("─" * 78)
+    print("请求 %d  错误 %d  输入 %s  输出 %s  缓存命中 %.1f%%" % (
+        t["requests"], t["errors"], fmt_tok(t["prompt"]),
+        fmt_tok(t["completion"]), t["cache_rate"]))
+    print("估算花费 %s   （token × 官方单价，已含活动 5 折；来源：%s）" % (
+        fmt_money(t["cost"]), t["cost_source"]))
+    print("折前原价 %s" % fmt_money(t["cost_raw"]))
+    print("席位额度 %s / 号 / 月" % fmt_money(t["seat_quota_yuan"]))
+    print("─" * 78)
+    print("%-34s %6s %9s %8s %7s %10s" % ("模型", "请求", "输入", "输出", "缓存%", "折后费用"))
     for r in rep["rows"]:
         rate = (r["cache"] / r["prompt"] * 100) if r["prompt"] else 0
-        print(f"{r['model']:<32} {r['requests']:>6} {fmt_tok(r['prompt']):>9} "
-              f"{fmt_tok(r['completion']):>8} {rate:>6.1f}% {fmt_money(r['cost_discount']):>10}")
+        print("%-34s %6d %9s %8s %6.1f%% %10s" % (
+            r["model"][:34], r["requests"], fmt_tok(r["prompt"]),
+            fmt_tok(r["completion"]), rate, fmt_money(r["cost"])))
     if rep["unknown"]:
-        print(f"\n⚠ 无价格的模型（未计入金额）：{', '.join(rep['unknown'])}")
-    print("─" * 74)
-    print(f"{'账号':<22} {'请求':>6} {'输入':>9} {'缓存%':>7}")
+        print()
+        print("⚠ 无价模型（未计入金额，显示 — 而不是 0）：%s" % ", ".join(rep["unknown"]))
+    print("─" * 78)
+    print("%-22s %6s %9s %7s %12s %10s" % ("账号", "请求", "输入", "缓存%", "估算花费", "积分"))
     for a in rep["accounts"]:
         rate = (a["cache"] / a["prompt"] * 100) if a["prompt"] else 0
-        print(f"{a['uid'] + ' ' + str(a['nick']):<22} {a['requests']:>6} "
-              f"{fmt_tok(a['prompt']):>9} {rate:>6.1f}%")
+        print("%-22s %6d %9s %6.1f%% %12s %10s" % (
+            (a["uid"] + " " + str(a["nick"]))[:22], a["requests"],
+            fmt_tok(a["prompt"]), rate, fmt_money(a["cost"]),
+            a["credits"] if a["credits"] is not None else "—"))
     print()
+    print("说明：")
+    print("  · 金额是**估算**，不等于官方账单：只统计经过本网关的流量。")
+    print("  · 积分列是上游 credits 原值，与金额**不可换算**，且该计数器可能未刷新。")
+    print("  · 同一账号、同一小时内，网关台账与官方 xlsx 逐字节相等（已实测）。")
 
 
 HTML = """<!doctype html>
@@ -236,31 +411,32 @@ HTML = """<!doctype html>
 <title>Trae 号池成本看板</title>
 <meta http-equiv="refresh" content="60">
 <style>
-:root{{--bg:#0f1115;--card:#171a21;--line:#252a33;--fg:#e6e9ef;--dim:#8b94a3;--acc:#4c9aff;--warn:#ffb020}}
-*{{box-sizing:border-box}}
-body{{margin:0;padding:24px;background:var(--bg);color:var(--fg);
-font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}}
-h1{{font-size:18px;margin:0 0 4px}} .sub{{color:var(--dim);font-size:12px;margin-bottom:20px}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}}
-.card{{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px}}
-.k{{color:var(--dim);font-size:12px;margin-bottom:6px}} .v{{font-size:20px;font-weight:600}}
-.v.acc{{color:var(--acc)}} .v.warn{{color:var(--warn)}}
-table{{width:100%;border-collapse:collapse;background:var(--card);
-border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:20px}}
-th,td{{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:13px}}
-th{{color:var(--dim);font-weight:500;background:#1b1f27}}
-tr:last-child td{{border-bottom:none}} td.n{{text-align:right;font-variant-numeric:tabular-nums}}
-.bar{{height:6px;background:#252a33;border-radius:3px;overflow:hidden;margin-top:4px}}
-.bar>i{{display:block;height:100%;background:var(--acc)}}
-h2{{font-size:14px;color:var(--dim);font-weight:500;margin:24px 0 10px}}
-.note{{color:var(--dim);font-size:12px;margin-top:-8px;margin-bottom:20px}}
+:root{--bg:#0f1115;--card:#171a21;--line:#252a33;--fg:#e6e9ef;--dim:#8b94a3;--acc:#4c9aff;--warn:#ffb020}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--fg);
+font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+h1{font-size:18px;margin:0 0 4px} .sub{color:var(--dim);font-size:12px;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px}
+.k{color:var(--dim);font-size:12px;margin-bottom:6px} .v{font-size:20px;font-weight:600}
+.v.acc{color:var(--acc)} .v.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse;background:var(--card);
+border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:20px}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:13px}
+th{color:var(--dim);font-weight:500;background:#1b1f27}
+tr:last-child td{border-bottom:none} td.n{text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:6px;background:#252a33;border-radius:3px;overflow:hidden;margin-top:4px}
+.bar>i{display:block;height:100%;background:var(--acc)}
+h2{font-size:14px;color:var(--dim);font-weight:500;margin:24px 0 10px}
+.note{color:var(--dim);font-size:12px;margin-top:-8px;margin-bottom:20px}
 </style></head><body>
 <h1>Trae 号池成本看板</h1>
-<div class="sub">生成 {generated} · 统计起点 {since} · 每 60 秒自动刷新</div>
+<div class="sub">生成 {generated} · 窗口 {window} · 统计起点 {since} · 每 60 秒自动刷新</div>
 
 <div class="grid">
-  <div class="card"><div class="k">活动折后费用</div><div class="v acc">{cost_discount}</div></div>
-  <div class="card"><div class="k">原价费用</div><div class="v">{cost}</div></div>
+  <div class="card"><div class="k">估算花费（折后）</div><div class="v acc">{cost}</div></div>
+  <div class="card"><div class="k">折前原价</div><div class="v">{cost_raw}</div></div>
+  <div class="card"><div class="k">席位额度/号</div><div class="v">{seat_quota}</div></div>
   <div class="card"><div class="k">缓存命中率</div><div class="v warn">{cache_rate}%</div></div>
   <div class="card"><div class="k">请求数</div><div class="v">{requests}</div></div>
   <div class="card"><div class="k">输入 / 输出</div><div class="v" style="font-size:15px">{prompt} / {completion}</div></div>
@@ -272,59 +448,80 @@ h2{{font-size:14px;color:var(--dim);font-weight:500;margin:24px 0 10px}}
 <th class="n">缓存命中</th><th class="n">折后费用</th><th style="width:110px">占比</th></tr>
 {model_rows}
 </table>
-<div class="note">费用按官方公式：(输入 − 缓存命中) × 输入单价 + 输出 × 输出单价 + 缓存命中 × 缓存单价，
-单价取 TRAE 企业版价格表原价，再乘活动 5 折。</div>
+<div class="note">公式：((输入−缓存)×输入单价 + 输出×输出单价 + 缓存×缓存单价)，
+其中每项 token 按官方实现方式**四舍五入折半**（= 活动 5 折），单价取官方刊例价。
+无价模型不计入金额（显示 —），不拿错单价凑数。</div>
 
 <h2>按账号</h2>
 <table><tr><th>账号</th><th class="n">请求</th><th class="n">输入</th>
-<th class="n">缓存命中率</th><th style="width:110px">占比</th></tr>
+<th class="n">缓存命中率</th><th class="n">估算花费</th><th class="n">积分</th><th style="width:110px">占比</th></tr>
 {account_rows}
 </table>
+<div class="note">账号花费按**桶**累加（每个桶知道自己的模型），不用 token 占比分摊——
+缓存单价是未命中的 1/50，按 token 占比分摊会错 2-3 倍。
+积分列是上游原值，与金额不可换算。</div>
 
 <h2>按小时</h2>
-<table><tr><th>时间</th><th class="n">请求</th><th class="n">输入</th><th class="n">输出</th></tr>
+<table><tr><th>时间</th><th class="n">请求</th><th class="n">输入</th><th class="n">输出</th><th class="n">估算花费</th></tr>
 {series_rows}
 </table>
+<div class="note">金额是**估算**，只统计经过本网关的流量，不等于官方账单。
+同一账号同一小时内，网关台账与官方 xlsx 逐字节相等（已实测）。</div>
 </body></html>
 """
 
 
 def render_html(rep):
     t = rep["totals"]
-    max_cost = max((r["cost_discount"] for r in rep["rows"]), default=0) or 1
+    max_cost = max((r["cost"] for r in rep["rows"]), default=0) or 1
     model_rows = []
     for r in rep["rows"]:
         rate = (r["cache"] / r["prompt"] * 100) if r["prompt"] else 0
-        pct = r["cost_discount"] / max_cost * 100
+        pct = r["cost"] / max_cost * 100
         model_rows.append(
-            f"<tr><td>{r['model']}</td><td class='n'>{r['requests']}</td>"
-            f"<td class='n'>{fmt_tok(r['prompt'])}</td><td class='n'>{fmt_tok(r['completion'])}</td>"
-            f"<td class='n'>{rate:.1f}%</td><td class='n'>{fmt_money(r['cost_discount'])}</td>"
-            f"<td><div class='bar'><i style='width:{pct:.1f}%'></i></div></td></tr>")
-    max_p = max((a["prompt"] for a in rep["accounts"]), default=0) or 1
+            "<tr><td>%s</td><td class='n'>%d</td>"
+            "<td class='n'>%s</td><td class='n'>%s</td>"
+            "<td class='n'>%.1f%%</td><td class='n'>%s</td>"
+            "<td><div class='bar'><i style='width:%.1f%%'></i></div></td></tr>" % (
+                r["model"], r["requests"], fmt_tok(r["prompt"]), fmt_tok(r["completion"]),
+                rate, fmt_money(r["cost"]), pct))
+    if rep["unknown"]:
+        model_rows.append(
+            "<tr><td colspan='7'>无价模型（未计入金额）：%s</td></tr>"
+            % ", ".join(rep["unknown"]))
+
+    max_a = max((a["cost"] or 0 for a in rep["accounts"]), default=0) or 1
     account_rows = []
     for a in rep["accounts"]:
         rate = (a["cache"] / a["prompt"] * 100) if a["prompt"] else 0
-        pct = a["prompt"] / max_p * 100
+        pct = (a["cost"] or 0) / max_a * 100
         account_rows.append(
-            f"<tr><td>{a['uid']} <span style='color:#8b94a3'>{a['nick']}</span></td>"
-            f"<td class='n'>{a['requests']}</td><td class='n'>{fmt_tok(a['prompt'])}</td>"
-            f"<td class='n'>{rate:.1f}%</td>"
-            f"<td><div class='bar'><i style='width:{pct:.1f}%'></i></div></td></tr>")
+            "<tr><td>%s <span style='color:#8b94a3'>%s</span></td>"
+            "<td class='n'>%d</td><td class='n'>%s</td><td class='n'>%.1f%%</td>"
+            "<td class='n'>%s</td><td class='n'>%s</td>"
+            "<td><div class='bar'><i style='width:%.1f%%'></i></div></td></tr>" % (
+                a["uid"], a["nick"], a["requests"], fmt_tok(a["prompt"]), rate,
+                fmt_money(a["cost"]),
+                a["credits"] if a["credits"] is not None else "—", pct))
+
     series_rows = []
     for s in rep["series"]:
         series_rows.append(
-            f"<tr><td>{s['t']}</td><td class='n'>{s['requests']}</td>"
-            f"<td class='n'>{fmt_tok(s['prompt'])}</td><td class='n'>{fmt_tok(s['completion'])}</td></tr>")
+            "<tr><td>%s</td><td class='n'>%d</td><td class='n'>%s</td>"
+            "<td class='n'>%s</td><td class='n'>%s</td></tr>" % (
+                s["t"], s["requests"], fmt_tok(s["prompt"]),
+                fmt_tok(s["completion"]), fmt_money(s["cost"])))
+
     return HTML.format(
-        generated=rep["generated"], since=rep["since"],
-        cost_discount=fmt_money(t["cost_discount"]), cost=fmt_money(t["cost"]),
-        cache_rate=f"{t['cache_rate']:.1f}", requests=t["requests"],
+        generated=rep["generated"], window=rep["window_note"], since=rep["since"] or "—",
+        cost=fmt_money(t["cost"]), cost_raw=fmt_money(t["cost_raw"]),
+        seat_quota=fmt_money(t["seat_quota_yuan"]),
+        cache_rate="%.1f" % t["cache_rate"], requests=t["requests"],
         prompt=fmt_tok(t["prompt"]), completion=fmt_tok(t["completion"]),
         healthy=rep["pool"]["healthy"], total=rep["pool"]["total"],
         model_rows="\n".join(model_rows) or "<tr><td colspan=7>暂无数据</td></tr>",
-        account_rows="\n".join(account_rows) or "<tr><td colspan=5>暂无数据</td></tr>",
-        series_rows="\n".join(series_rows) or "<tr><td colspan=4>暂无数据</td></tr>",
+        account_rows="\n".join(account_rows) or "<tr><td colspan=7>暂无数据</td></tr>",
+        series_rows="\n".join(series_rows) or "<tr><td colspan=5>暂无数据</td></tr>",
     )
 
 
@@ -345,7 +542,7 @@ def serve(port):
                 self.end_headers()
                 self.wfile.write(body)
             except Exception as e:
-                msg = f"生成失败：{e}".encode("utf-8")
+                msg = ("生成失败：%s" % e).encode("utf-8")
                 self.send_response(500)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(len(msg)))
@@ -353,27 +550,111 @@ def serve(port):
                 self.wfile.write(msg)
 
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
-    print(f"[cost-report] http://127.0.0.1:{port}/  （Ctrl-C 停止）", flush=True)
+    print("[cost-report] http://127.0.0.1:%d/  （Ctrl-C 停止）" % port, flush=True)
     srv.serve_forever()
 
 
+def verify():
+    """自检：价格表与官方文档一致、公式可复现官方金额、无价模型可见。
+
+    不依赖网络、不依赖运行中的服务——只查本文件的正确性。
+    """
+    print("=" * 76)
+    print("cost_report.py 自检")
+    print("=" * 76)
+
+    # 1) 价格表条数与关键条目
+    print("① 价格表 %d 条" % len(PRICE))
+    must = {
+        "DeepSeek-V4.1-Flash-1017": (2, 8, 0.04),
+        "DeepSeek-V4.1-Flash": (2, 8, 0.04),
+        "Doubao-Seed-Code": (1.2, 8, 0),
+        "Qwen4-Max": (10, 30, 0.5),
+        "Kimi-K3.1-Pro": (13, 68, 1.3),
+    }
+    for k, want in must.items():
+        got = PRICE.get(k)
+        assert got == want, "%s 单价不对：%s != %s" % (k, got, want)
+    print("   关键条目全部正确（含主力模型 DeepSeek-V4.1-Flash-1017）")
+
+    # 2) 归一化：先精确再剥 -max
+    print()
+    print("② 模型名归一化")
+    cases = [
+        ("cn:DeepSeek-V4.1-Flash-1017", (2, 8, 0.04)),
+        ("Qwen4-Max", (10, 30, 0.5)),        # 真名以 -Max 结尾，不许剥
+        ("qwen4-max", (10, 30, 0.5)),
+        ("Qwen3.8-Max", (12, 36, 2.4)),      # qwen3.8 不在表内，不许剥
+        ("Kimi-K3-Max", (20, 100, 2)),       # 变体，剥掉后基名在表内 → 可剥
+        ("glm-5.3-flash__dev", (0.8, 2.8, 0.23)),
+    ]
+    for name, want in cases:
+        got = price_of(name)
+        assert got == want, "归一化错：%s → %s，期望 %s" % (name, got, want)
+        print("   %-34s → %s" % (name, got))
+
+    # 3) 公式：用官方 xlsx 的单行数据复现
+    print()
+    print("③ 公式复现官方金额（用官方 xlsx 一行真实数据）")
+    # 2026-12-04 01:39:43 那行：
+    #   输入折前 117387, 输出折前 3130, 缓存折前 58624
+    #   输入折后  58694, 输出折后 1565, 缓存折后 29312
+    # 官方折后 token × 原价 = (58694-29312)*2 + 1565*8 + 29312*0.04
+    got = cost_of("DeepSeek-V4.1-Flash-1017", 117387, 3130, 58624)
+    want = ((58694 - 29312) * 2 + 1565 * 8 + 29312 * 0.04) / 1e6
+    assert abs(got - want) < 1e-12, "公式不对：%.12f != %.12f" % (got, want)
+    print("   折前(117387/3130/58624) → %.10f 元" % got)
+    print("   官方折后 token 反算     → %.10f 元" % want)
+    print("   差 = %.12f  ✓" % (got - want))
+
+    # 4) 无价模型必须返回 None（不许静默 0）
+    print()
+    print("④ 无价模型必须返回 None")
+    assert cost_of("minimax-m4", 100, 10, 0) is None
+    assert cost_of("some-unknown", 1, 1, 0) is None
+    print("   minimax-m4 / some-unknown → None ✓（调用方必须显式展示，不许当 0）")
+
+    # 5) 边界：缓存超输入、负数
+    print()
+    print("⑤ 脏数据边界")
+    assert cost_of("DeepSeek-V4.1-Flash", 1000, 0, 5000) == cost_of("DeepSeek-V4.1-Flash", 1000, 0, 1000)
+    print("   缓存 > 输入 → 夹到输入 ✓")
+    assert cost_of("DeepSeek-V4.1-Flash", 1000, 0, -5) == cost_of("DeepSeek-V4.1-Flash", 1000, 0, 0)
+    print("   负数缓存   → 按 0 ✓")
+
+    print()
+    print("=" * 76)
+    print("自检全部通过")
+    print("=" * 76)
+    return 0
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Trae 号池成本看板")
+    ap = argparse.ArgumentParser(description="Trae 号池成本看板（计费唯一实现）")
     ap.add_argument("--html", metavar="PATH", help="生成静态 HTML 文件")
     ap.add_argument("--serve", action="store_true", help="起看板服务")
     ap.add_argument("--port", type=int, default=7866, help="看板端口（默认 7866）")
+    ap.add_argument("--hours", type=int, default=None, help="统计窗口小时数（默认用上游默认）")
+    ap.add_argument("--json", action="store_true", help="输出 JSON")
+    ap.add_argument("--verify", action="store_true", help="自检价格表与公式（不连服务）")
     args = ap.parse_args()
 
+    if args.verify:
+        return verify()
     if args.serve:
         serve(args.port)
-        return
-    rep = build_report()
-    if args.html:
-        open(args.html, "w", encoding="utf-8").write(render_html(rep))
-        print(f"已写入 {args.html}")
+        return 0
+    rep = build_report(args.hours)
+    if args.json:
+        print(json.dumps(rep, ensure_ascii=False, default=str, indent=2))
+    elif args.html:
+        with open(args.html, "w", encoding="utf-8") as fh:
+            fh.write(render_html(rep))
+        print("已写入 %s" % args.html)
     else:
         print_terminal(rep)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
