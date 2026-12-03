@@ -24,5 +24,20 @@
   ],
   "guardSha256": "7c0310715272759bd0df2dafb587b8ccc6661c2bfb29687b196f25fdf39dc146",
   "policySha256": "18be4d59c64956c9431947f8a0d1d6c2f9be9084dc7d80cf49f9c44ee6f3bf29",
-  "generatedAt": "2026-12-03T16:02:52Z"
+  "generatedAt": "2026-12-03T20:33:17Z",
+  "sourceBuild": {
+    "enabled": true,
+    "baseTag": "v2026.11.25.1753",
+    "builtSha256": "1f990bba700e9e033d48fda682f233f373d004df9d5a34e84fb87a7eaf94f186",
+    "patchScript": "scripts/build-patched.sh",
+    "patchScriptSha256": "1f7c148995a4e8b69014e867207abd0d1368c5fbecff4d1c4a248b699a561734",
+    "patches": [
+      "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
+      "internal/usage/usage.go: token 累加包进 if ok 分支（失败不再计入正常台账）",
+      "internal/usage/usage.go: 失败 token 记入 PTErr/CTErr，面板仍可查"
+    ],
+    "reason": "上游 Recorder.Add 把失败请求 token 也计入台账，官方计费只算成功请求；实测 11125 号输出偏差 +14.2%、金额偏差 +24.6%",
+    "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
+    "ledgerRef": "docs/WORK-LEDGER.md"
+  }
 }

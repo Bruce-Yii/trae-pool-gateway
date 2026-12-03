@@ -70,6 +70,27 @@ if [ "$MODE" = "--write" ]; then
 
   FIELDS_JSON="$(printf '%s\n' "${PATHS[@]}" | jq -R . | jq -s .)"
   GEN="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  # 保留 sourceBuild：--write 只负责刷新「上游契约 + 守卫/策略哈希」，
+  # 不能顺手抹掉「我们放宽了什么」的声明。抹掉 = 放宽证据消失 = 没人知道跑的不是官方产物。
+  # 这个 bug 已经发生过两次（2026-12-04 两次 --write 各抹一次），修好必须提交。
+  PRESERVED_SB="$(jq -c '.sourceBuild // null' "$LOCK" 2>/dev/null || echo null)"
+  if [ "$PRESERVED_SB" != "null" ]; then
+    echo "保留既有 sourceBuild 声明（$(printf '%s' "$PRESERVED_SB" | jq -r '.patches | length') 条补丁）"
+    if [ -x app/tw2api ]; then
+      CUR="$(sha256sum app/tw2api | cut -d' ' -f1)"
+      OLD="$(printf '%s' "$PRESERVED_SB" | jq -r '.builtSha256 // ""')"
+      if [ "$CUR" != "$OLD" ]; then
+        echo "二进制已变，更新 sourceBuild.builtSha256：${OLD:0:16}... -> ${CUR:0:16}..."
+        PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CUR" '.builtSha256 = $s')"
+      fi
+    fi
+    if [ -f scripts/build-patched.sh ]; then
+      CURP="$(sha256sum scripts/build-patched.sh | cut -d' ' -f1)"
+      PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CURP" '.patchScriptSha256 = $s')"
+    fi
+  fi
+
   jq -n \
     --arg upstream "$UPSTREAM_REPO" \
     --arg tag "$VERSION" \
@@ -78,6 +99,7 @@ if [ "$MODE" = "--write" ]; then
     --arg guard "$(sha scripts/reuse-guard.sh)" \
     --arg policy "$(sha config/policy.jq)" \
     --arg gen "$GEN" \
+    --argjson sb "$PRESERVED_SB" \
     '{
       upstream: $upstream,
       tag: $tag,
@@ -86,10 +108,10 @@ if [ "$MODE" = "--write" ]; then
       guardSha256: $guard,
       policySha256: $policy,
       generatedAt: $gen
-    }' > "$LOCK"
+    } + (if $sb == null then {} else {sourceBuild: $sb} end)' > "$LOCK"
 
   echo "已写 $LOCK"
-  jq -c '{tag, release, generatedAt}' "$LOCK"
+  jq -c '{tag, release, generatedAt, hasSourceBuild: (has("sourceBuild"))}' "$LOCK"
   exit 0
 fi
 
