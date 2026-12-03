@@ -9,9 +9,12 @@
 | **家宽小主机**（默认推荐） | 本篇 | N100 / NAS / 旧电脑 | 是 | 真住宅 | 5~10 元/月 | 大多数情况 |
 | **云服务器** | [`02a-deploy-server.md`](02a-deploy-server.md) | 轻量云 2C2G | 是 | 机房网段 | 70~110 元/月 | 家里没条件、不能断 |
 | **笔记本** | [`02b-deploy-laptop.md`](02b-deploy-laptop.md) | 现有笔记本 / WSL | 否（临时） | 随网络漂移 | 0 | 验证、外出 |
-| **Mac mini** | [`02c-deploy-mac.md`](02c-deploy-mac.md) | M 系列 / Intel | 是 | 真住宅 | 已有则 0 | 手上闲置 Mac |
+| **Mac mini** | [`02c-deploy-mac.md`](02c-deploy-mac.md) | M 系列 / Intel | 是 | 真住宅 | 已有则 0 | 手上闲置 Mac（**支持进行中，未真机验证**） |
 
 **四者的通用步骤相同**，差异只在"机器怎么准备"和"网络怎么走"（macOS 额外走源码构建 + launchd）。
+
+> 成熟度不同：家宽小主机 / 笔记本两条路已在本机实测跑通；云服务器与 Mac 两条路**代码已实现、
+> 真机未验证**。第一次上线优先选前两条。
 
 ## 部署形态（已实测）
 
@@ -32,7 +35,16 @@
 
 **macOS 走另一条路**：上游只发 linux/windows 包，没有 darwin。但它是纯 Go（无 cgo、无平台特判），
 `install.sh` 检测到 `darwin` 会自动调 `scripts/build-from-source.sh` 从源码构建，并用 launchd 托管。
-详见 [`02c-deploy-mac.md`](02c-deploy-mac.md)。
+这条路径**不走 release 哈希**：二进制由本机从钉死的 tag 编出来，可信度靠"锁声明 sourceBuild + 构建记录
+与磁盘二进制自洽"（`reuse-guard` 第 9 条的 darwin 分支）。
+
+> ⚠ **macOS 支持进行中，不是"已支持"。** 开发机是 Windows + WSL，**没有真 Mac 跑过**。
+> 2026-12-04 用沙箱（假 `uname`/`go`/`launchctl`）把安装流程跑到 `rc=0`，但那不等于真机可用。
+> 真机待验清单在 [`02c-deploy-mac.md`](02c-deploy-mac.md) 第六节，当前状态与已知卡点见
+> `docs/WORK-LEDGER.md` 的「当前未验证 / 阻塞」。
+> 手上有 Linux 机器就用 Linux 那条路，别为了试 macOS 路径把生产搭上去。
+>
+> 详见 [`02c-deploy-mac.md`](02c-deploy-mac.md)。
 
 ## 0. 前提
 

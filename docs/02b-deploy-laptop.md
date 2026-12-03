@@ -22,7 +22,10 @@
 |---|---|---|
 | Linux（Ubuntu/Debian） | ✅ 原生 | 直接 `./scripts/install.sh` |
 | Windows | ✅ 通过 WSL2 | 在 WSL 里 clone + 跑（路径用 `/mnt/d/...`） |
-| macOS | ❌ | 不适合做节点，只能当客户端 |
+| macOS | ✅ 原生（源码构建 + launchd） | 直接 `./scripts/install.sh`，见 [`02c-deploy-mac.md`](02c-deploy-mac.md)；但笔记本合盖就睡，当常驻节点要先改电源策略 |
+
+> macOS 没有官方 darwin 二进制，装的是本机从钉死 tag 源码构建的版本（不走 release 哈希）。
+> 真机未验证，交易边界见 `02c` 第一节与第九节。
 
 ## 三、姿态 A：验证机（推荐）
 

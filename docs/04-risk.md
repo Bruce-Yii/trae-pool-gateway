@@ -101,7 +101,6 @@
 - 批量注册账号、使用自动化绕过验证，本身可能违反平台协议与《网络安全法》相关条款。
 - 若用于对外经营，风险等级显著上升（不正当竞争 / 非法经营 / 计算机信息系统相关罪名）。
 - 账号来源必须是你自己的：不买号、不用他人账号、不碰企业号。
-- 本仓库假设使用者已自行评估上述风险，方案本身不构成合规意见。
 
 ## 2026-12-03 放宽一条：允许 console.enterprise.trae.cn
 
@@ -142,3 +141,30 @@ https://go.dev/dl/go1.23.4.linux-amd64.tar.gz
 **为什么不是"自研基础设施"**：没有重写任何上游能力，只是修正一处统计口径错误（3 行代码），其余全部复用上游。`build-patched.sh` 每次从钉死的 tag 重新 clone + 打补丁，补丁内容写死在脚本里、可审计。
 
 **验证**：官方 xlsx 231 行逐行重算 = 3.71722024 元，与官方汇总表差 0.0000000000。
+
+## 2026-12-04 守卫第 9 条按平台分支（macOS）
+
+`scripts/reuse-guard.sh` 第 9 条原来只有一套判据：拿 `data/installed.json` 里的哈希对 `upstream.lock`
+的 `release["linux-*"]`，后来改成直接哈希磁盘上的 `app/tw2api`。**这套判据在 darwin 上无解**：
+
+- 上游只发布 linux/windows 产物，锁里**不可能**有可信的 darwin 哈希
+- 同一份源码在不同 Go 版本/架构/机器上编出的二进制不同；把某台 Mac 算出的哈希写进锁，
+  等于把"这台机器昨天编的产物"冒充"上游签名产物"，比不检查更糟
+- 直接比 `sourceBuild.builtSha256` 也不行：那是 Linux 上打过补丁构建的哈希
+
+所以第 9 条现在按 `uname -s` 分支。**darwin 分支钉的是另外三件事**，一件都没放松：
+
+| 检查 | 防的是 |
+|---|---|
+| 锁显式声明 `sourceBuild` 且 `baseTag == tag` | 悄悄本机乱编、或升级 tag 却还在跑旧源码 |
+| `data/installed.json` 的 `source=git` 且 `version == 锁 tag` | 装成了官方 release 或别的版本 |
+| `sha256(app/tw2api) == installed.json.sha256` | 装完二进制被替换/篡改 |
+
+Linux 分支一个字没改（仍是"磁盘二进制 == 锁的 sourceBuild.builtSha256 或安装记录"）。
+
+同一条改动里还修了一个更隐蔽的问题：第 9、10 条原来硬编码 `sha256sum`，而 macOS 只有 `shasum`。
+后果是**第 10 条（守卫自校验）在 macOS 上被整条跳过**——"改守卫必须重建锁"这条纪律在 Mac 上等于不存在。
+现在统一走 `file_sha()`（有 `sha256sum` 用 `sha256sum`，否则 `shasum -a 256`），两个平台都真跑。
+
+**验证**：`work/fix-macos/REPORT.md`。macOS 沙箱里 4 条反向测试全被拦住（换二进制 / `baseTag≠tag` /
+`version` 不符 / `source≠git`），合法安装态通过；Linux 侧 `reuse-guard` 在真实仓库 rc=0。
