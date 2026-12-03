@@ -17,6 +17,7 @@ UPSTREAM_REPO="misakano7545/traework2api-panel"
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 PORT="${TW2API_PORT:-7864}"          # 网关端口（参数化：场景测试用独立端口）
 SHIM_PORT="${TW2API_SHIM_PORT:-7865}" # 注入壳端口
+PANEL_PORT="${TW2API_PANEL_PORT:-7866}" # 面板代理端口（/panel 积分→元 + /cost 看板）
 WANT_SHIM=1                           # --no-shim 跳过（个人号不需要）
 FORCE=0
 for a in "$@"; do
@@ -102,16 +103,27 @@ if [ "$GOT_SHA" != "$WANT_SHA" ]; then
      实际（下载得到）   ：$GOT_SHA
      上游可能重发了这个 release：核对后跑 scripts/upstream-sync.sh --write 更新锁"
 fi
-say "哈希校验通过"
-# 把"实际校验通过的哈希"落盘，reuse-guard 会用它对账
-jq -n --arg sha "$GOT_SHA" --arg ver "$VERSION" --arg arch "$ARCH" \
-      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      '{sha256:$sha, version:$ver, arch:$arch, verifiedAt:$at}' > data/installed.json
+say "哈希校验通过（安装包 $GOT_SHA）"
 
 say "解包到 app/"
-tar xzf "$TMP/$PKG" -C app/
-chmod +x app/tw2api
-[ -x app/tw2api ] || die "解包后没有 app/tw2api"
+tar xzf "$TMP/$PKG" -C app/ || die "解包失败（磁盘满？）：$TMP/$PKG"
+chmod +x app/tw2api 2>/dev/null || true
+[ -x app/tw2api ] || die "解包后没有可执行的 app/tw2api"
+
+# 关键顺序：先落盘、再对**磁盘上的二进制**现算哈希、校验通过，最后才写 installed.json。
+# 原来这三步的顺序是反的（先写 installed.json，再解包），后果是：
+#   - 解包失败 / 磁盘满 / chmod 失败时，installed.json 已经记着"新哈希"，
+#     而 app/tw2api 还是旧文件；
+#   - reuse-guard 第 9 条拿 installed.json 去比磁盘二进制 → 反而**校验通过**（假绿）。
+# installed.json 记的必须是"现在磁盘上这个二进制"的哈希，不是"我下载时算的哈希"。
+ACTUAL_SHA="$($SHA256 app/tw2api | cut -d' ' -f1)"
+[ -n "$ACTUAL_SHA" ] || die "算不出 app/tw2api 的 sha256"
+jq -n --arg sha "$ACTUAL_SHA" --arg ver "$VERSION" --arg arch "$ARCH" \
+      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg from "$STARTED_FROM" \
+      --arg archive "$GOT_SHA" \
+      '{sha256:$sha, version:$ver, arch:$arch, source:$from, archiveSha256:$archive, verifiedAt:$at}' \
+  > data/installed.json || die "写 data/installed.json 失败"
+say "已安装二进制哈希：$ACTUAL_SHA"
 STARTED_FROM="release"
 fi
 
@@ -135,19 +147,56 @@ gen_config() {
   # 先写临时文件再原子替换：jq 中途失败不会留下半截文件，也不会破坏已有配置
   jq --arg api_key "$API_KEY" --arg port "$PORT" -f config/policy.jq "$EXAMPLE" > "$tmp" \
     || { rm -f "$tmp"; die "策略补丁失败（上游 schema 变了？跑 scripts/upstream-sync.sh）"; }
+  # 空产物也算失败：jq 有时能"成功"退出但写出 0 字节（管道被截断、磁盘满），
+  # 那种文件一旦落到 config/config.json，下一次运行就会把它当成"配置已存在"。
+  [ -s "$tmp" ] && jq -e . "$tmp" >/dev/null 2>&1 \
+    || { rm -f "$tmp"; die "策略补丁产物为空或不是合法 JSON，已丢弃（未覆盖 config/config.json）"; }
+  # 覆盖前留底：--force 的语义是"换新 Key"，不是"删旧 Key"。
+  # 原实现直接覆盖，一旦新 Key 没用上（客户端还配着旧的），旧 Key 就再也找不回来了。
+  if [ -f config/config.json ]; then
+    local bak="config/config.json.bak-$(date +%Y%m%d-%H%M%S)"
+    cp -p config/config.json "$bak" 2>/dev/null && say "旧配置已备份：$bak" || warn "旧配置备份失败（继续）"
+  fi
   mv "$tmp" config/config.json
-  chmod 600 config/config.json
+  chmod 600 config/config.json 2>/dev/null || true
+  # DrvFs / 9p 上 chmod 是静默失效的（返回 0 但权限不变），这里复核一次并明说。
+  local mode
+  mode="$(stat -c '%a' config/config.json 2>/dev/null || stat -f '%Lp' config/config.json 2>/dev/null || echo '')"
+  case "$mode" in
+    600) ;;
+    "") warn "无法读取 config/config.json 权限位（stat 不可用）" ;;
+    *)  warn "config/config.json 权限是 $mode 而不是 600 —— 多半是 DrvFs/9p 挂载（WSL 下的 /mnt/*），
+       chmod 在那里静默失效，真实保护靠 Windows ACL。要真正 600：把仓库放到 WSL 原生文件系统（如 ~/）" ;;
+  esac
 }
 
-if [ -s config/config.json ] && jq -e . config/config.json >/dev/null 2>&1; then
+# 判据：文件存在 **且** 非空 **且** 是合法 JSON **且** 有非空 api_key。
+# 只判 `-f` 会被 0 字节残留永久挡住（原缺陷）；只判 JSON 合法会保留一个 api_key 为空
+# 的配置，那种配置等于不鉴权，pool-guard 会拒，但会拒在"已经把它当成好的"之后。
+config_ok() {
+  [ -s config/config.json ] || return 1
+  jq -e . config/config.json >/dev/null 2>&1 || return 1
+  [ -n "$(jq -r '.api_key // ""' config/config.json 2>/dev/null)" ]
+}
+
+if config_ok; then
   say "config/config.json 已存在，保留（重建加 --force）"
   if [ "$FORCE" -eq 1 ]; then
     gen_config
-    say "已按 --force 重新生成配置（旧 api_key 失效）"
+    say "已按 --force 重新生成配置（旧 api_key 失效，旧文件已备份）"
   fi
 else
-  if [ -f config/config.json ]; then
-    warn "config/config.json 为空或不是合法 JSON（上次安装中途失败留下的），重新生成"
+  if [ -e config/config.json ]; then
+    if [ ! -s config/config.json ]; then
+      warn "config/config.json 是 0 字节（上次安装中途失败留下的），重新生成"
+    elif ! jq -e . config/config.json >/dev/null 2>&1; then
+      warn "config/config.json 不是合法 JSON（上次安装中途失败留下的），重新生成"
+    else
+      warn "config/config.json 的 api_key 为空（等于不鉴权），重新生成"
+    fi
+    # 坏文件改名留证，而不是让下一次运行继续把它当成"已存在"
+    BADCFG="config/config.json.broken-$(date +%Y%m%d-%H%M%S)"
+    mv config/config.json "$BADCFG" 2>/dev/null && warn "坏配置已保留为：$BADCFG（不是删除）"
   fi
   gen_config
   say "已生成 config/config.json"
@@ -290,11 +339,46 @@ else
     kill "$(cat data/tw2api.pid)" || true
     sleep 1
   fi
-  nohup ./app/tw2api -config "$INSTALL_DIR/config/config.json" > data/tw2api.log 2>&1 &
+  # 绝对路径是刻意的：场景矩阵靠 cmdline 里的沙箱路径（/tmp/traescene.*）精确杀进程，
+  # 用相对路径的话沙箱里的进程根本匹配不上，会残留到测试结束之后。
+  setsid nohup "$INSTALL_DIR/app/tw2api" -config "$INSTALL_DIR/config/config.json" \
+    > "$INSTALL_DIR/data/tw2api.log" 2>&1 < /dev/null &
   echo $! > data/tw2api.pid
   STARTED_BY="nohup (pid $(cat data/tw2api.pid))"
+
+  # 注入壳：企业号客户端实际连的是 7865，降级分支原来**完全没起它**，
+  # 但收尾照旧打印"客户端入口 7865" —— 用户照那个地址配客户端，连接被拒，
+  # 而 docs/11 的排障表会把人引向"WSL localhost 转发失效"，方向全错。
+  # 现在降级分支也起注入壳；起不来就明确说"只有 7864 可用"。
+  SHIM_UP=0
+  if [ "$WANT_SHIM" -eq 1 ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      warn "没有 python3，跳过注入壳：本次只有 7864 可用（企业号会 4001）"
+      WANT_SHIM=0
+    else
+      if [ -f data/tenant-shim.pid ] && kill -0 "$(cat data/tenant-shim.pid)" 2>/dev/null; then
+        kill "$(cat data/tenant-shim.pid)" || true
+        sleep 1
+      fi
+      TW2API_PORT="$PORT" TW2API_SHIM_PORT="$SHIM_PORT" \
+        setsid nohup python3 "$INSTALL_DIR/scripts/tenant-shim.py" \
+        >> "$INSTALL_DIR/data/tenant-shim.log" 2>&1 < /dev/null &
+      echo $! > data/tenant-shim.pid
+      STARTED_BY="$STARTED_BY + tenant-shim(pid $(cat data/tenant-shim.pid))"
+    fi
+  fi
 fi
 say "已启动：$STARTED_BY"
+
+# 把"这次装了什么"落盘，给 healthcheck 判轻重用：
+#   wantShim=0（--no-shim，个人号）→ 7865 没起是**预期**，healthcheck 只 warn；
+#   没有这个文件（老安装 / 手工部署）→ 按企业号池处理，7865 没起就是 bad。
+# 不写这个文件，--no-shim 的机器会永久自检失败，等于把一条真实告警变成噪音。
+jq -n --arg mode "$STARTED_BY" --argjson wantShim "$WANT_SHIM" \
+      --arg port "$PORT" --arg shim "$SHIM_PORT" --arg panel "$PANEL_PORT" \
+      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{startedBy:$mode, wantShim:($wantShim==1), ports:{gateway:$port, shim:$shim, panel:$panel}, installedAt:$at}' \
+  > data/install-mode.json 2>/dev/null || warn "写 data/install-mode.json 失败（healthcheck 会按企业号池判 7865）"
 
 # ---------- 等就绪 ----------
 say "等待 /healthz"
@@ -312,6 +396,29 @@ for i in $(seq 1 "$HEALTH_WAIT"); do
 done
 
 KEY="$(jq -r '.api_key' config/config.json)"
+
+# 注入壳是否真的起来了：判据是 /healthz，不是"我调过启动命令"。
+# 打印段原来无条件写"客户端入口 7865"，而 nohup 降级分支根本不启注入壳 ——
+# 承诺一个没在监听的端口，用户只能自己去撞。
+SHIM_OK=0
+if [ "$WANT_SHIM" -eq 1 ]; then
+  for _i in $(seq 1 10); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:${SHIM_PORT}/healthz" >/dev/null 2>&1; then
+      SHIM_OK=1; break
+    fi
+    sleep 1
+  done
+fi
+if [ "$WANT_SHIM" -eq 1 ] && [ "$SHIM_OK" -eq 0 ]; then
+  warn "注入壳 ${SHIM_PORT} 未就绪（日志：data/tenant-shim.log）—— 本次只有 ${PORT} 可用，企业号会 4001"
+fi
+
+if [ "$SHIM_OK" -eq 1 ]; then
+  ENTRY_LINE="客户端入口(企业号)  ：http://127.0.0.1:${SHIM_PORT}/v1"
+else
+  ENTRY_LINE="客户端入口          ：http://127.0.0.1:${PORT}/v1   ← 只有这个可用，${SHIM_PORT} 没起"
+fi
+
 cat <<EOF
 
 ────────────────────────────────────────────
@@ -319,7 +426,7 @@ cat <<EOF
 ────────────────────────────────────────────
  面板（仅本机/tailnet）：http://127.0.0.1:${PORT}/panel/
  网关本体            ：http://127.0.0.1:${PORT}/v1
- 客户端入口(企业号)  ：http://127.0.0.1:${SHIM_PORT}/v1
+ ${ENTRY_LINE}
  API Key             ：${KEY}
 
  1. 暴露到 tailnet（不开公网端口）：
