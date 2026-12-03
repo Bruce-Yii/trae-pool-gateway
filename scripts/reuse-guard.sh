@@ -25,13 +25,32 @@ hdr() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 SELF="scripts/reuse-guard.sh"
 
+# 哈希工具：Linux 常见 sha256sum，macOS 只有 shasum（没有 sha256sum）。
+# 守卫必须两边都能算，否则在 darwin/精简环境上第 9、10 条会静默跳过 —— 跳过等于没检查。
+file_sha() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# 所有规则都基于 `git ls-files` / `git grep`。没有 .git 时它们会静默返回空，
+# 于是 10 条全部"通过"——这是最危险的假阳性（tar 分发、CI checkout 出错都会命中）。
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  bad "当前目录不是 git 仓库 —— 守卫的 10 条规则全部无法执行"
+  printf '\033[1;31m复用纪律不通过\033[0m —— 缺 .git，不是合规\n'
+  exit 1
+fi
+
 hdr "1. 不允许提交上游配置副本"
-copies="$(git ls-files 2>/dev/null | grep -E '^config/.*\.json$' || true)"
+# 原来只查 `^config/.*\.json$`，把副本放到仓库根 / docs / deploy / app 都能绕过。
+# 例外：tests/fixtures/ 是测试夹具，本来就该有各种形状的配置。
+copies="$(git ls-files 2>/dev/null | grep -E '(^|/)config[^/]*\.json$' \
+          | grep -vE '^tests/fixtures/' || true)"
 if [ -n "$copies" ]; then
-  bad "config/ 下出现 JSON 副本（运行时配置只能由 install.sh 生成）"
+  bad "仓库里出现 JSON 配置副本（运行时配置只能由 install.sh 生成）："
   printf '%s\n' "$copies" | sed 's/^/      /'
 else
-  ok "config/ 下没有 schema 副本"
+  ok "仓库里没有 config*.json 副本"
 fi
 if git ls-files 2>/dev/null | grep -qE '\.template$'; then
   bad "仓库里还有 .template 配置副本"
@@ -40,8 +59,18 @@ else
 fi
 
 hdr "2. 不允许自研 Trae 协议层"
-PATTERN='passport/web|ExchangeToken|authorization\?client_id|cloudide/api/v3|trae-api-cn|api\.trae\.cn'
-hits="$(git grep -nE "$PATTERN" -- scripts config 2>/dev/null | grep -v "^${SELF}:" || true)"
+# 强特征：出现即等于实现了协议调用。
+# 弱特征（llm_utils_chat 这类服务名）只在「带路径或带引号」时才算实现，
+# 否则会把解释「为什么必须补 session_id」的 docstring 也判违规。
+PATTERN='passport/web|cloudide/api/v3|trae-api-cn|api\.trae\.cn'
+WEAK='/api/agent/v3/(llm_raw_chat|llm_utils_chat|create_agent_task)|"(llm_raw_chat|llm_utils_chat|create_agent_task|ExchangeToken)"|'"'"'(llm_raw_chat|llm_utils_chat|create_agent_task|ExchangeToken)'"'"''
+# 原来只扫 `scripts config`，把协议实现放仓库根或 docs 就绕过了。
+# 现在扫全部 tracked 文件，只排除文档、work/ 与本守卫自己。
+SCAN=(git grep -nE -- . ':!docs' ':!work' ':!*.md')
+hits="$( { "${SCAN[@]}" "$PATTERN" 2>/dev/null; "${SCAN[@]}" "$WEAK" 2>/dev/null; } \
+        | sort -u | grep -v "^${SELF}:" \
+        | awk -F: '{ body=$0; sub(/^[^:]*:[0-9]+:/, "", body); if (body !~ /^[[:space:]]*(#|\/\/|\*)/) print }' \
+        || true)"
 if [ -n "$hits" ]; then
   bad "脚本/配置里出现 Trae 协议端点："
   printf '%s\n' "$hits" | sed 's/^/      /'
@@ -59,10 +88,18 @@ if [ -f "$UNIT" ]; then
 else
   bad "缺少 $UNIT"
 fi
-if [ -f docker-compose.yml ]; then
-  bad "出现 docker-compose.yml —— 已验证可用路径是二进制+systemd，不要维护两套部署"
+# 原来只查 docker-compose.yml 一个文件名，compose.yaml / .yaml / override 都能绕过。
+compose_files="$(git ls-files 2>/dev/null | grep -iE '(^|/)(docker-)?compose([.\-][^/]*)?\.ya?ml$' || true)"
+if [ -n "$compose_files" ]; then
+  bad "出现容器编排文件 —— 已验证可用路径是二进制+systemd，不要维护两套部署："
+  printf '%s\n' "$compose_files" | sed 's/^/      /'
 else
   ok "没有第二套容器编排"
+fi
+if git ls-files 2>/dev/null | grep -qE '^Dockerfile$|/Dockerfile$'; then
+  bad "出现 Dockerfile —— 同上"
+else
+  ok "没有 Dockerfile"
 fi
 
 hdr "4. 不自己解析上游的日志/用量/账号状态"
@@ -115,7 +152,8 @@ hdr "8. 外呼地址必须命中白名单"
 # 论证见 docs/04-risk.md「为什么允许 go.dev」：上游二进制默认把失败请求的 token
 # 也算进台账（金额偏高 +24.6%），必须在源码层修，而修就要 Go 工具链。
 ALLOWED_HOSTS='^(raw\.githubusercontent\.com|github\.com|api\.github\.com|ghcr\.io|tailscale\.com|get\.docker\.com|127\.0\.0\.1|localhost|console\.enterprise\.trae\.cn|www\.apple\.com|go\.dev)$'
-urls="$(git grep -hoE 'https?://[A-Za-z0-9._:-]+' -- scripts config 2>/dev/null \
+# 原来只扫 `scripts config`，.github/workflows 或仓库根的外呼都能绕过。
+urls="$(git grep -hoE 'https?://[A-Za-z0-9._:-]+' -- . ':!docs' ':!work' ':!*.md' 2>/dev/null \
         | grep -v "^${SELF}" | sed -E 's#^https?://##' | cut -d: -f1 | cut -d/ -f1 | sort -u || true)"
 offenders="$(printf '%s\n' "$urls" | grep -vE "$ALLOWED_HOSTS" | grep -v '^$' || true)"
 if [ -n "$offenders" ]; then
@@ -137,20 +175,37 @@ else
   done
   [ -z "$miss" ] && ok "锁里有 amd64/arm64 二进制哈希" || bad "锁里缺哈希：$miss"
 
-  # install.sh 把"实际校验通过的哈希"写进 data/installed.json（gitignored）
-  if [ -f data/installed.json ] && [ -x app/tw2api ]; then
-    case "$(uname -m)" in
-      x86_64|amd64) K=linux-amd64 ;;
-      aarch64|arm64) K=linux-arm64 ;;
-      *) K="" ;;
-    esac
-    if [ -n "$K" ]; then
-      want="$(lock_hash "$K")"
-      got="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' data/installed.json | head -1)"
-      [ "$want" = "$got" ] && ok "已安装二进制与锁一致" || bad "已安装二进制哈希与锁不一致（重装）"
-    fi
+  # 关键：必须**直接哈希磁盘上的 app/tw2api**，不能只信 data/installed.json。
+  # install.sh 会无条件下载官方 release 覆盖补丁版，然后把 release 哈希写进 installed.json，
+  # 只信那个文件的话，磁盘上是「没有 PTErr 补丁的官方版」也会判绿。
+  if [ ! -x app/tw2api ]; then
+    bad "缺少 app/tw2api —— 二进制是必需产物，不存在不等于合法"
   else
-    warn "尚未安装 app/tw2api，跳过安装态校验"
+    actual="$(sha256sum app/tw2api 2>/dev/null | cut -d' ' -f1)"
+
+    # 情形一：源码级构建（有 sourceBuild 声明）
+    src_hash="$(sed -n 's/.*"builtSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
+
+    # 情形二：官方 release（有 installed.json）
+    rel_hash=""
+    if [ -f data/installed.json ]; then
+      rel_hash="$(sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' data/installed.json | head -1)"
+    fi
+
+    if [ -n "$src_hash" ] && [ "$actual" = "$src_hash" ]; then
+      ok "二进制与锁的 sourceBuild 一致（源码级构建，补丁在位）"
+    elif [ -n "$rel_hash" ] && [ "$actual" = "$rel_hash" ]; then
+      ok "二进制与锁的 release 一致（官方产物）"
+    elif [ -n "$src_hash" ] && [ -n "$rel_hash" ] && [ "$actual" != "$src_hash" ] && [ "$actual" != "$rel_hash" ]; then
+      bad "二进制哈希与锁里任何声明都不符（磁盘=${actual:0:16}… src=${src_hash:0:16}… rel=${rel_hash:0:16}…）"
+    elif [ -n "$src_hash" ]; then
+      bad "二进制与 sourceBuild 声明不符 —— 可能是 install.sh 用官方 release 覆盖了补丁版"
+      printf '      磁盘=%s\n      锁内=%s\n' "${actual:0:16}…" "${src_hash:0:16}…"
+    elif [ -n "$rel_hash" ]; then
+      bad "二进制与安装时的 release 哈希不符（磁盘=${actual:0:16}… 记录=${rel_hash:0:16}…）"
+    else
+      bad "锁里既没有 sourceBuild.builtSha256 也没有 data/installed.json —— 无法证明二进制来源"
+    fi
   fi
 fi
 
