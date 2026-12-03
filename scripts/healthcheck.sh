@@ -97,6 +97,30 @@ else
 fi
 rm -f /tmp/_pg.out
 
+# 备份：查"备份是否真的在跑"，不是"脚本是否存在"。
+# 2026-12-03 踩过：backup.sh 写好但从没被调度，backups/ 里唯一一份是 smoke 测试夹具，
+# 10 个真实号零备份。只看文件存在会假通过——测试产物也会让文件存在。
+# 见 docs/REFLECTIONS.md 反思 07。
+hdr "备份"
+if [ -d auths ] && [ -n "$(ls -A auths 2>/dev/null)" ]; then
+  latest="$(ls -1t backups/trae-pool-*.tar.gz 2>/dev/null | head -1)"
+  if [ -z "$latest" ]; then
+    bad "没有任何备份（池子有号但 backups/ 为空）"
+  else
+    n="$(tar tzf "$latest" 2>/dev/null | grep -c 'auths/trae-.*\.json')"
+    age_h=$(( ( $(date +%s) - $(stat -c %Y "$latest" 2>/dev/null || echo 0) ) / 3600 ))
+    if [ "$n" -eq 0 ]; then
+      bad "最新备份不含真实凭证（可能是测试产物）：$(basename "$latest")"
+    elif [ "$age_h" -gt 48 ]; then
+      bad "最新备份已 ${age_h}h 未更新（调度没在跑？）：$(basename "$latest")"
+    else
+      ok "最新备份 ${age_h}h 前，含 $n 个凭证"
+    fi
+  fi
+else
+  warn "池子为空，跳过备份检查"
+fi
+
 echo
 warn "账号/积分/模型/用量/风控码 → 看上游面板 http://127.0.0.1:7864/panel/ ，本脚本不代劳"
 
