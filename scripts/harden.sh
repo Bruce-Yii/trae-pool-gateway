@@ -9,6 +9,11 @@ die() { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # 1) 审计：7864 是否被发布到公网
 say "检查 7864 监听地址"
+# macOS 没有 ss/ufw：这里做的每一件事都只对 Linux 有意义，别给出误导性的"服务可能没起"。
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+  say "macOS：防火墙在 系统设置 → 网络 → 防火墙；本脚本只处理 Linux（ss/ufw），跳过"
+  exit 0
+fi
 # 只看 Local Address 列。`ss -ltn` 的 Peer Address 列恒为 `0.0.0.0:*`，
 # 整行 grep `0.0.0.0` 必然命中 → 在正确绑 127.0.0.1 的机器上也会误报。
 # 锚点写法与 expose-tailnet.sh 保持一致。

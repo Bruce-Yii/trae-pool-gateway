@@ -42,7 +42,13 @@ PATHS=(
   "session_sticky.ttl"
 )
 
-sha() { sha256sum "$1" | cut -d' ' -f1; }
+# macOS 没有 sha256sum（只有 shasum）。锁里存的是 sha256，两边必须能算，否则 Mac 上改完
+# policy.jq / 守卫就没法按 AGENTS.md 第 10 条重建锁。
+sha() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
 
 # ---------------- --write ----------------
 if [ "$MODE" = "--write" ]; then
@@ -78,7 +84,7 @@ if [ "$MODE" = "--write" ]; then
   if [ "$PRESERVED_SB" != "null" ]; then
     echo "保留既有 sourceBuild 声明（$(printf '%s' "$PRESERVED_SB" | jq -r '.patches | length') 条补丁）"
     if [ -x app/tw2api ]; then
-      CUR="$(sha256sum app/tw2api | cut -d' ' -f1)"
+      CUR="$(sha app/tw2api)"
       OLD="$(printf '%s' "$PRESERVED_SB" | jq -r '.builtSha256 // ""')"
       if [ "$CUR" != "$OLD" ]; then
         echo "二进制已变，更新 sourceBuild.builtSha256：${OLD:0:16}... -> ${CUR:0:16}..."
@@ -86,7 +92,7 @@ if [ "$MODE" = "--write" ]; then
       fi
     fi
     if [ -f scripts/build-patched.sh ]; then
-      CURP="$(sha256sum scripts/build-patched.sh | cut -d' ' -f1)"
+      CURP="$(sha scripts/build-patched.sh)"
       PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CURP" '.patchScriptSha256 = $s')"
     fi
   fi

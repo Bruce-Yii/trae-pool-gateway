@@ -9,9 +9,26 @@ die() { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 command -v tailscale >/dev/null 2>&1 || die "没装 tailscale：curl -fsSL https://tailscale.com/install.sh | sh"
 tailscale status >/dev/null 2>&1 || die "tailscale 未登录：sudo tailscale up"
 
+# ss 是 Linux 专有；macOS 用 lsof。取"正在监听的本地地址"（含端口）。
+listeners() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | awk 'NR>1 {print $4}'
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}'
+  fi
+}
+
 # 确认服务只监听回环
-if ss -ltn 2>/dev/null | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):7864'; then
-  die "7864 正在监听公网地址，先改 docker-compose.yml 的 ports 为 127.0.0.1:7864:7864"
+if listeners | grep -qE '(^|[[:space:]])(0\.0\.0\.0|\*|\[::\]):7864'; then
+  die "7864 正在监听公网地址，先把 config 的 listen 改回 127.0.0.1:7864"
+fi
+
+# macOS 的 tailscale serve 取决于装的是哪种形态（App Store 的 GUI 版 / Homebrew 的 tailscaled），
+# 命令行能力不一样。失败不是脚本 bug，先确认这个 CLI 支持 serve。
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && ! tailscale serve --help >/dev/null 2>&1; then
+  warn "macOS 上这个 tailscale CLI 不支持 serve。两种做法："
+  warn "  ① brew install tailscale && sudo brew services start tailscale，再用 /opt/homebrew/bin/tailscale"
+  warn "  ② 不用 serve：把 Tailscale 客户端装在客户端机器上，直接用 127.0.0.1:7865（仅本机）"
 fi
 
 # tailscale serve 的参数在不同版本间变过，这里探测

@@ -21,6 +21,20 @@ bad()  { printf '  \033[1;31m✗\033[0m %s\n' "$*"; FAIL=1; }
 warn() { printf '  \033[1;33m!\033[0m %s\n' "$*"; }
 hdr()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
+# 平台兼容：ss 是 Linux 专有，macOS 用 lsof；stat -c 是 GNU 扩展，macOS 是 stat -f。
+listeners() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null | awk 'NR>1 {print $4}'
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}'
+  fi
+}
+file_mtime() {
+  if stat -c %Y "$1" >/dev/null 2>&1; then stat -c %Y "$1"
+  else stat -f %m "$1"
+  fi
+}
+
 hdr "服务"
 if curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
   ok "/healthz 正常"
@@ -36,19 +50,30 @@ if command -v systemctl >/dev/null 2>&1 && [ -d "$SYSTEMD_MARKER" ]; then
     ALIVE=1
   fi
 fi
+# macOS：launchd 托管。没有 systemctl、也没有 data/tw2api.pid（plist 直接跑二进制），
+# 不认 launchd 就会在健康的机器上报"进程没在跑"。
+if [ "$ALIVE" -eq 0 ] && [ "$(uname -s 2>/dev/null)" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; then
+  if launchctl print "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null | grep -q 'state = running'; then
+    ok "launchd running（com.trae.pool-gateway）"
+    ALIVE=1
+  fi
+fi
 if [ "$ALIVE" -eq 0 ]; then
   if [ -f data/tw2api.pid ] && kill -0 "$(cat data/tw2api.pid)" 2>/dev/null; then
     ok "进程在跑（nohup pid $(cat data/tw2api.pid)）"
     ALIVE=1
     warn "nohup 模式：由 scripts/start-all.sh 负责拉起（本机开机自启用 Startup 里的 VBS 指向它）"
   else
-    bad "进程没在跑（systemd inactive 且无活的 pid 文件）"
+    bad "进程没在跑（systemd/launchd 都未激活，且无活的 pid 文件）"
   fi
 fi
 
-if command -v ss >/dev/null 2>&1; then
-  # 只看本地地址列（第 4 列）。ss 的远端列永远是 0.0.0.0:*，不能整行 grep。
-  listening="$(ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -E ":${PORT}$" || true)"
+addrs="$(listeners || true)"
+if [ -z "$addrs" ]; then
+  warn "既没有 ss 也没有 lsof，跳过监听地址检查（listen 仍由 pool-guard 校验）"
+else
+  # 只看本地地址列。ss 的远端列永远是 0.0.0.0:*，不能整行 grep。
+  listening="$(printf '%s\n' "$addrs" | grep -E ":${PORT}$" || true)"
   if [ -z "$listening" ]; then
     bad "没监听 ${PORT}"
   elif printf '%s\n' "$listening" | grep -qvE "^127\\.0\\.0\\.1:${PORT}$"; then
@@ -59,8 +84,8 @@ if command -v ss >/dev/null 2>&1; then
 fi
 
 hdr "企业网关注入壳"
-if command -v ss >/dev/null 2>&1; then
-  if ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -qE ':7865$'; then
+if [ -n "$addrs" ]; then
+  if printf '%s\n' "$addrs" | grep -qE ':7865$'; then
     if curl -fsS --max-time 5 http://127.0.0.1:7865/healthz >/dev/null 2>&1; then
       ok "注入壳 7865 正常（企业号缓存走这里）"
     else
@@ -108,7 +133,7 @@ if [ -d auths ] && [ -n "$(ls -A auths 2>/dev/null)" ]; then
     bad "没有任何备份（池子有号但 backups/ 为空）"
   else
     n="$(tar tzf "$latest" 2>/dev/null | grep -c 'auths/trae-.*\.json')"
-    age_h=$(( ( $(date +%s) - $(stat -c %Y "$latest" 2>/dev/null || echo 0) ) / 3600 ))
+    age_h=$(( ( $(date +%s) - $(file_mtime "$latest" 2>/dev/null || echo 0) ) / 3600 ))
     if [ "$n" -eq 0 ]; then
       bad "最新备份不含真实凭证（可能是测试产物）：$(basename "$latest")"
     elif [ "$age_h" -gt 48 ]; then

@@ -14,6 +14,18 @@ cd "$(dirname "$0")/.." || exit 1
 
 MODE="${1:-start}"
 
+# macOS 由 launchd 托管（install.sh 装好 plist）。本脚本依赖 setsid（util-linux，macOS 没有）
+# 和 ss（Linux 专有），在 Mac 上跑只会启动第二个 tw2api 抢 7864，跟 KeepAlive 互相打架。
+if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+  cat >&2 <<'EOS'
+macOS 上不用本脚本：launchd 已经在管进程（install.sh 装了 plist）。
+  看状态：launchctl print gui/$(id -u)/com.trae.pool-gateway
+  重启  ：launchctl kickstart -k gui/$(id -u)/com.trae.pool-gateway
+  看日志：tail -f data/tw2api.log
+EOS
+  exit 2
+fi
+
 status() {
   local gw shim snap
   gw="$(pgrep -x tw2api 2>/dev/null | head -1 || true)"

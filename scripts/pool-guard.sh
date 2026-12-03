@@ -9,6 +9,13 @@ ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
 bad()  { printf '  \033[1;31m✗\033[0m %s\n' "$*"; FAIL=1; }
 warn() { printf '  \033[1;33m!\033[0m %s\n' "$*"; }
 
+# macOS 的 stat 没有 -c（GNU 扩展），权限位要用 -f '%Lp'。不兼容就会把 600/700 误报成"未知"。
+perm() {
+  if stat -c '%a' "$1" >/dev/null 2>&1; then stat -c '%a' "$1"
+  else stat -f '%Lp' "$1"
+  fi
+}
+
 command -v jq >/dev/null 2>&1 || { echo "需要 jq：apt install jq" >&2; exit 1; }
 [ -f config/config.json ] || { echo "缺少 config/config.json（先跑 scripts/install.sh）" >&2; exit 1; }
 
@@ -73,11 +80,11 @@ fi
 
 # 7. 权限
 if [ -d auths ]; then
-  p="$(stat -c '%a' auths 2>/dev/null || echo '')"
+  p="$(perm auths 2>/dev/null || echo '')"
   [ "$p" = "700" ] && ok "auths/ 权限 700" || warn "auths/ 权限是 ${p:-未知}，建议 700"
 fi
 if [ -f config/config.json ]; then
-  p="$(stat -c '%a' config/config.json 2>/dev/null || echo '')"
+  p="$(perm config/config.json 2>/dev/null || echo '')"
   [ "$p" = "600" ] && ok "config.json 权限 600" || warn "config.json 权限是 ${p:-未知}，建议 600（里面有 api_key）"
 fi
 

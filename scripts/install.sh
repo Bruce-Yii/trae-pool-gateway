@@ -50,6 +50,13 @@ case "$OS" in
   *) die "不支持的系统：$OS（支持 linux / darwin）" ;;
 esac
 
+# macOS 的 launchd 服务装在当前用户的 ~/Library/LaunchAgents，域是 gui/$UID（只对登录用户存在）。
+# 用 sudo 跑会写成 root 的 gui/0（不存在）+ plist 落在 /var/root，报错完全看不出根因。
+if [ "$OS" = "darwin" ] && [ "$(id -u)" -eq 0 ]; then
+  die "macOS 不要用 sudo 跑：launchd 是用户级服务，装在 ~/Library/LaunchAgents。
+     改用自己的账号执行：./scripts/install.sh"
+fi
+
 # ---------- 版本与哈希（来自 lock，不信任下载结果） ----------
 [ -f .env ] || { cp .env.example .env; say "已生成 .env"; }
 VERSION="$(grep -E '^TW2API_VERSION=' .env | head -1 | cut -d= -f2 | tr -d '"'\''' | tr -d ' ')"
@@ -185,10 +192,22 @@ if [ "$OS" = "darwin" ]; then
       deploy/com.trae.pool-gateway.plist.example > "$PLIST_DIR/com.trae.pool-gateway.plist"
   launchctl bootout "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST_DIR/com.trae.pool-gateway.plist" \
-    || die "launchctl bootstrap 失败（看 ~/Library/LaunchAgents/com.trae.pool-gateway.plist）"
+    || die "launchctl bootstrap 失败（plist: ~/Library/LaunchAgents/com.trae.pool-gateway.plist）
+     常见原因：① 在 SSH / 非桌面会话里跑（gui/$(id -u) 域不存在，报 Bootstrap failed: 5）
+               ② plist 不是合法 XML：python3 -c 'import plistlib;plistlib.load(open(\"$PLIST_DIR/com.trae.pool-gateway.plist\",\"rb\"))'
+               ③ 旧服务还占着 Label：launchctl bootout gui/$(id -u)/com.trae.pool-gateway 后重试"
   launchctl enable "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
   STARTED_BY="launchd (com.trae.pool-gateway)"
 
+  if [ "$WANT_SHIM" -eq 1 ]; then
+    # plist 里必须写绝对路径。macOS 的 /usr/bin/python3 是 Xcode CLT 的入口，CLT 没装时不存在，
+    # 那就装上一个 KeepAlive 空转的服务（bootstrap 不报错、进程起不来），所以先探测。
+    SHIM_PY="$(command -v python3 2>/dev/null || true)"
+    if [ -z "$SHIM_PY" ]; then
+      warn "没有 python3，跳过注入壳（个人号不需要；企业号请 brew install python3 后重跑 install.sh）"
+      WANT_SHIM=0
+    fi
+  fi
   if [ "$WANT_SHIM" -eq 1 ]; then
     say "安装注入壳 launchd 服务（企业网关 session_id 必需）"
     cat <<PLIST > "$PLIST_DIR/com.trae.tenant-shim.plist"
@@ -199,7 +218,7 @@ if [ "$OS" = "darwin" ]; then
   <key>Label</key><string>com.trae.tenant-shim</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/bin/python3</string>
+    <string>${SHIM_PY}</string>
     <string>${INSTALL_DIR}/scripts/tenant-shim.py</string>
   </array>
   <key>WorkingDirectory</key><string>${INSTALL_DIR}</string>
