@@ -105,11 +105,13 @@ cn:qwen3.8-max  → 剥成 qwen3.8  → 表里是 Qwen3.8-Max → ✗
 | `cost_report.py` | 25 |
 | 官方文档 | **23** |
 
-`docs/12` 漏抄了 11 条。
+`docs/12-billing.md` 漏抄了 13 条。
 
 **影响**：照文档改代码会改错。
 
-**修法**：`docs/12` 补到 23 条，标注"唯一实现在 `cost_report.py`"。
+**修法**：`docs/12-billing.md` 补到 25 条（与代码一致），标注"唯一实现在 `cost_report.py`"。
+
+**状态（2026-12-04）**：已修。表格补齐 25 条，并加了 `work/fix-docs/check-prices.py` 做逐条数值校验。
 
 ---
 
@@ -169,7 +171,7 @@ cn:qwen3.8-max  → 剥成 qwen3.8  → 表里是 Qwen3.8-Max → ✗
 
 **影响**：改端口要改 5 个脚本、47 处。漏一处就出故障（会话里已经发生过）。
 
-**修法**：抽一个 `config/ports.env`，全部引用。
+**修法**：抽一个单一事实源（`config/ports.env`，**尚未创建**），全部引用。
 
 ---
 
@@ -259,7 +261,7 @@ trae-pool-20261204-002323.tar.gz  18KB  真实凭证 10 个
 
 ## 五、文档
 
-### P2-8 `docs/12-billing.md` 价格表漏 11 条
+### P2-8 `docs/12-billing.md` 价格表漏 13 条
 
 见 P2-1。
 
@@ -267,11 +269,13 @@ trae-pool-20261204-002323.tar.gz  18KB  真实凭证 10 个
 
 ### P3-2 文档里 `7865/cost` 与实际不符
 
-**实测**：`/cost` 现在挂在 7866（panel-proxy），但 `docs/07-local-operation.md` 和 `docs/12-billing.md` 写的是 `7865/cost`。
+**实测**：`/cost` 现在挂在 7866（`panel-proxy.py`），但 `docs/07-local-operation.md` 和 `docs/12-billing.md` 写的是 `7865/cost`。
 
-**说明**：7865 上有转发（tenant-shim 会转给 7866），所以能用，但**依赖一个未提交的转发逻辑**。
+**说明**：7865 上有转发（`tenant-shim.py` 的 `_forward_to_panel`，已提交在仓库里），所以能用；但只写 7865 会让人以为看板挂在注入壳上。
 
 **修法**：文档统一写 7866，或明确说明 7865 是转发。
+
+**状态（2026-12-04）**：已修。`docs/07-local-operation.md` 端点表补了 7866 一行并写明"面板代理在 7866，7865 会转发"；`docs/11-troubleshooting.md` 的「面板打不开」加了 7866 排查步骤。
 
 ---
 

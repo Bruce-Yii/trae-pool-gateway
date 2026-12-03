@@ -15,20 +15,45 @@
 
 ## 单价表
 
+> **唯一实现**：`scripts/cost_report.py` 的 `PRICE`（25 条）。下表是它的镜像，改价格先改代码，再同步本表。
+> 校验命令：`python work/fix-docs/check-prices.py`（比对代码 3 处副本 + 本表，任一处不一致即失败）。
+>
+> 条数说明：代码 25 条 ≥ 官方价格表 23 个模型，多出的 2 条是**同一模型的别名**
+> （`DeepSeek-V4-Pro-Official` = 官方「DeepSeek-V4-Pro 正式版」，`DeepSeek-V4.1-Flash-1017`
+> 与 `DeepSeek-V4.1-Flash` 是带版本号与不带版本号两种上游写法），不是自造价格。
+> `Doubao-Seed-Code` 官方按上下文长度分三档计价、且无缓存价，本项目没有按档拆价，**不收录**。
+
 | 模型 | 输入 | 输出 | 缓存命中 |
 |---|---:|---:|---:|
 | DeepSeek-V4.1-Flash-1017 | 2 | 8 | 0.04 |
 | DeepSeek-V4.1-Flash | 2 | 8 | 0.04 |
+| DeepSeek-V4-Flash | 2 | 8 | 0.04 |
 | DeepSeek-V4-Pro | 9 | 27 | 0.3 |
+| DeepSeek-V4-Pro-Official | 9 | 27 | 0.3 |
 | GLM-5.4 | 8 | 28 | 2 |
 | GLM-5.3 | 8 | 28 | 2 |
 | GLM-5.3-Flash | 0.8 | 2.8 | 0.23 |
 | GLM-5.3-FlashX | 2 | 7 | 0.57 |
 | Kimi-K3.1-Pro | 13 | 68 | 1.3 |
 | Kimi-K3.1-Pro-Highspeed | 26 | 136 | 1.3 |
+| Kimi-K3 | 20 | 100 | 2 |
+| Kimi-K2.8-Preview | 6.5 | 27 | 1.7 |
 | MiniMax-M3.1-Flash | 1 | 4 | 0.1 |
+| MiniMax-M3 | 2.1 | 8.4 | 0.42 |
+| MiMo-V2.6-Pro | 3 | 6 | 0.025 |
+| MiMo-V2.6-Flash | 1 | 2 | 0.02 |
+| Doubao-Seed-Evolving | 6 | 30 | 1.2 |
+| Doubao-Seed-2.1-Pro-0915 | 6 | 30 | 1.2 |
 | Doubao-Seed-2.1-Pro | 6 | 30 | 1.2 |
 | Doubao-Seed-2.1-Turbo | 3 | 15 | 0.6 |
+| Step-5 | 7 | 20 | 0.7 |
+| Step-5-Preview | 7 | 20 | 0.35 |
+| Qwen4-Max | 10 | 30 | 0.5 |
+| Qwen3.8-Max | 12 | 36 | 2.4 |
+
+查价时的模型名归一化（`price_of()`）：去掉 `cn:` / `intl:` 前缀、去掉 `-max` 与 `__dev` 后缀、
+大小写不敏感、最后按最长前缀匹配（处理 `-1017` / `-0915` 这类版本后缀）。
+归一化后仍查不到的模型**不计入金额**，只在终端输出里列进「无价格的模型」。
 
 ## 5 折怎么算
 

@@ -187,6 +187,6 @@ node work/relogin-due.js --csv accounts.csv --cycle 13 --max 20
 
 1. `upstream.agent_host = "https://console.enterprise.trae.cn"`、`host_discovery = false`（已写进 `config/policy.jq`）
 2. 模型名用**企业名录拼写**（`DeepSeek-V4.1-Flash`，大写；消费池是小写 `deepseek-v4.1-flash`）。企业名录可从客户端库 `model_config_cache` 表解出
-3. 每请求必须带 `session_id`——企业网关缺失直接 4001，但内容不重要（随机 UUID 即可，缓存按前缀命中）。网关不发送这个字段，所以在它前面加了一个注入壳（`work/tenant-shim.cjs`，监听 7865 → 转发 7864）
+3. 每请求必须带 `session_id`——企业网关缺失直接 4001，但内容不重要（随机 UUID 即可，缓存按前缀命中）。网关不发送这个字段，所以在它前面加了一个注入壳（`scripts/tenant-shim.py`，监听 7865 → 转发 7864；面板与 `/cost` 再转发到 7866 的 `panel-proxy.py`）
 
 客户端（DSH 等）应指到 **7865** 而不是 7864。

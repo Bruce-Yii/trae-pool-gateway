@@ -40,6 +40,9 @@ Key 没带或不对。用 `jq -r .api_key config/config.json` 取，注意别复
 
 注入壳连不上网关（7864 挂了）。`bash scripts/healthcheck.sh` 看进程；`bash scripts/start-all.sh` 拉起。
 
+如果只有 `/panel/*` 502 而 `/v1/*` 正常 → 是 7866（面板代理）挂了，不是网关。
+重启面板代理即可，模型不受影响：`bash scripts/start-all.sh --restart-panel`。
+
 ## 二、按现象
 
 ### `/healthz` 200，但一问就错
@@ -56,14 +59,47 @@ wsl --shutdown
 wsl -e bash /mnt/d/.../scripts/start-all.sh
 ```
 
-### 面板打不开
+### 面板打不开 / 看板打不开
 
-```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/panel/
+**先分清是哪个端口。** 面板走 **7866**（面板代理），7865 只是把它转发过去：
+
+```
+7864  网关本体，自带上游原版面板（没有补丁：显示积分、无免登录、倍率列全 —）
+7865  注入壳，/panel/* 与 /cost* 转发给 7866
+7866  面板代理 panel-proxy.py —— 面板补丁 + /cost 看板都在这里
 ```
 
-- 000 → 服务没起，`bash scripts/start-all.sh`
-- 200 → 浏览器问题，或用了 `https`（面板是 http）
+按顺序查：
+
+```bash
+# 1) 面板代理在不在（这是"面板打不开"的第一嫌疑人）
+curl -s -o /dev/null -w '7866/panel/ -> %{http_code}\n' http://127.0.0.1:7866/panel/
+curl -s -o /dev/null -w '7866/cost   -> %{http_code}\n' http://127.0.0.1:7866/cost
+
+# 2) 转发层在不在
+curl -s -o /dev/null -w '7865/panel/ -> %{http_code}\n' http://127.0.0.1:7865/panel/
+
+# 3) 网关本体在不在
+curl -s -o /dev/null -w '7864/healthz -> %{http_code}\n' http://127.0.0.1:7864/healthz
+```
+
+| 结果 | 结论 | 修 |
+|---|---|---|
+| 7866 000、7865/7864 200 | **面板代理挂了**（`healthcheck.sh` 不查它，所以会全绿） | `bash scripts/start-all.sh --restart-panel` |
+| 7866 200、7865 502 | 7865 转发失败（7866 刚好在这一刻挂/重启） | 再打一次；仍 502 → 重启面板代理 |
+| 7866 000、7865 000 | 7865 也挂了 | `bash scripts/start-all.sh` |
+| 7864 000 | 网关本体挂了，7865 的 `/v1` 也会 502 | `bash scripts/start-all.sh` |
+| 7866/panel/ 200 但页面没样式/没补丁 | 面板 JS 注入失败 | 看 `data/panel-proxy.log` |
+| 全部 200 但浏览器打不开 | 浏览器问题，或用了 `https`（面板是 http） | 换 http |
+
+⚠ **不要用 `7866/healthz` 判断面板是否正常**：那个路径会被代理回 7864，
+7864 的 200 会原样返回，看起来「正常」但其实补丁链路没验到。要测就测 `7866/panel/`。
+
+**改完面板相关代码只重启 7866**，别重启 7865——那会打断正在跑的模型请求：
+
+```bash
+bash scripts/start-all.sh --restart-panel
+```
 
 ### 缓存命中一直是 0
 
@@ -132,13 +168,20 @@ bash scripts/healthcheck.sh
 
 输出五段：服务 / 注入壳 / 池子 / 策略 / 提示。哪段 ✗ 就从哪查。
 
+⚠ **`healthcheck.sh` 不检查 7866（面板代理）**，面板挂了它可能全绿。跑完再补一句：
+
+```bash
+curl -s -o /dev/null -w 'panel(7866) -> %{http_code}\n' http://127.0.0.1:7866/panel/
+```
+
 ## 四、收集现场
 
 出问题时要留的证据：
 
 ```bash
 tail -100 data/tw2api.log            # 请求日志（含 rid/model/credit）
-tail -50 data/tenant-shim.log        # 壳日志
+tail -50 data/tenant-shim.log        # 壳日志（7865）
+tail -50 data/panel-proxy.log        # 面板代理日志（7866）—— 面板问题先看这个
 bash scripts/healthcheck.sh > /tmp/hc.txt 2>&1
 jq -c '.agent_host, .listen' config/config.json
 ```

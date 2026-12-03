@@ -158,10 +158,14 @@ NO COMPLETION CLAIMS WITHOUT FRESH VERIFICATION EVIDENCE
 
 ## 四、我的设计（结合你的要求 + 社区实践）
 
+> **下面这一节是设计建议，没有实施。** `docs/ledger/` 这个目录**不存在**，
+> 也没有按天分文件的台账。实际落地的是单文件 `docs/WORK-LEDGER.md`（只增不删、按章节组织）。
+> 保留这段是因为它记着"为什么最后没用按天分文件"——查这段时别去找 `docs/ledger/`。
+
 ### 结构
 
 ```
-docs/ledger/
+docs/ledger/                 ← 未实施（设计建议）
 ├── README.md              机制说明
 ├── 2026-12-02.md          按天分文件
 ├── 2026-12-03.md

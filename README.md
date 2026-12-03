@@ -134,8 +134,15 @@ git push --no-verify                # 紧急时跳过（不建议）
 | **家宽小主机**（默认） | [`docs/02-deploy.md`](docs/02-deploy.md) | 是 | 真住宅 | 5~10 元/月 | 大多数情况 |
 | **云服务器** | [`docs/02a-deploy-server.md`](docs/02a-deploy-server.md) | 是 | 机房网段 | 70~110 元/月 | 家里没条件、不能断 |
 | **笔记本** | [`docs/02b-deploy-laptop.md`](docs/02b-deploy-laptop.md) | 否 | 随网络漂移 | 0 | 验证、外出 |
+| **Mac mini** | [`docs/02c-deploy-mac.md`](docs/02c-deploy-mac.md) | 是 | 真住宅 | 已有则 0 | 手上有闲置 Mac（**macOS 支持进行中**，见下） |
 
 通用步骤（装依赖 → `install.sh` → 组网 → 加号 → 客户端 → 验收）三份文档一致，差异都写在各自文件里。
+
+> **成熟度**：家宽小主机与笔记本（WSL）两条路已真机实测跑通。云服务器与 Mac 两条路
+> **代码已实现、真机未验证**。macOS 尤其明确：**支持进行中，不是"已支持"**——开发机是
+> Windows + WSL，没有 Mac，只在沙箱里把安装流程跑通。当前卡点与待验清单见
+> [`docs/WORK-LEDGER.md`](docs/WORK-LEDGER.md) 的「当前未验证 / 阻塞」和
+> [`docs/02c-deploy-mac.md`](docs/02c-deploy-mac.md) 第六节。
 
 > 原则：**常开的机器固定在家里，随身设备只当客户端。** 笔记本当节点、人到处跑，是风控上最差的形态。
 
@@ -230,5 +237,5 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 
 - 2026-12-02：方案定稿、仓库初始化。
 - 2026-12-03：**WSL 真机跑通**——10 个企业号、缓存命中 99.9%、场景矩阵 9/9、smoke 全绿。
-  服务器 / Mac 的安装路径已实现但未在对应真机验证，步骤见 `docs/02a`、`docs/02c`。
+  服务器 / Mac 的安装路径已实现但未在对应真机验证，步骤见 [`docs/02a-deploy-server.md`](docs/02a-deploy-server.md)、[`docs/02c-deploy-mac.md`](docs/02c-deploy-mac.md)。
 - 上游依赖：`misakano7545/traework2api-panel` 的 Release 二进制（v2026.11.25.1753，sha256 钉在 `upstream.lock`），详见 `UPSTREAM.md`。

@@ -16,6 +16,14 @@
 4. **签到保持关闭**：除非有新的实测证据推翻 issue #190 的结论，否则 `schedule.checkin_enabled` 必须是 `false`。
 5. **策略用脚本校验，不靠记性**：改配置后跑 `./scripts/pool-guard.sh`。
 6. **不 fork 上游**：不往仓库里放 `config.json` 副本、不复刻上游部署配置。策略一律写进 `config/policy.jq`；上游字段改名时要让 install **报错**，不许悄悄兼容。升级先跑 `./scripts/upstream-sync.sh`。
+
+   **例外：允许源码级修补统计口径 bug（2026-12-04 起）**。`scripts/build-patched.sh` 会从钉死的 tag 重新 clone 上游源码、打一处补丁再编译，这是**源码级 fork**，与上一条并不矛盾——但必须同时满足三条，缺一条就不许合：
+
+   ① `upstream.lock` 的 `sourceBuild` 段记录 `builtSha256` + `patchScriptSha256` + `patches` + `docRef`（`./scripts/upstream-sync.sh --write` 生成，守卫第 9 条会核对）；
+   ② `docs/04-risk.md` 留下论证（为什么必须改源码、为什么不是"自研基础设施"）；
+   ③ 补丁内容**写死在脚本里**，可审计、可 diff；不许在部署机上手工改上游源码。
+
+   依据：上游 `internal/usage/usage.go` 的 `Recorder.Add` 把失败请求的 token 也算进台账，官方计费只算成功请求。实测 11125 号输出偏差 +14.2%、金额偏差 +24.6%（`docs/04-risk.md` 末节）。补丁只动 3 行，其余全部复用上游。
 7. **不重写上游已有的能力**：账号状态、积分、模型列表、用量、请求日志都在上游面板里，别再写一遍解析逻辑（`healthcheck.sh` 只查服务/池子/策略三件事）。
 8. **复用纪律是硬检查，不是口号**：`scripts/reuse-guard.sh` **十条规则** + `upstream.lock` 自校验，在 `install.sh`、pre-push、CI 三处阻断。**不允许为了让检查通过而改守卫本身**；确实要放宽某条，必须同时改 `docs/04-risk.md` 并说明为什么那不是偷懒。
 9. **任何"观测类"功能先问上游**：要加用量看板、告警、账号健康度之前，先确认上游面板/接口是否已有；有就指路，不实现。
