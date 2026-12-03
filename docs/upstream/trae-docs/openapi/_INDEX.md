@@ -1,0 +1,43 @@
+# api 目录
+
+共 39 页
+
+- [enterprise_add-members](enterprise_add-members.md) — 3052B
+- [enterprise_ai-chat-related-error-codes](enterprise_ai-chat-related-error-codes.md) — 1078B
+- [enterprise_authentication](enterprise_authentication.md) — 2261B
+- [enterprise_batch-create-departments](enterprise_batch-create-departments.md) — 2222B
+- [enterprise_batch-delete-departments](enterprise_batch-delete-departments.md) — 1010B
+- [enterprise_batch-get-information-for-multiple-departments](enterprise_batch-get-information-for-multiple-departments.md) — 1738B
+- [enterprise_batch-get-member-information](enterprise_batch-get-member-information.md) — 2822B
+- [enterprise_create-a-department](enterprise_create-a-department.md) — 1156B
+- [enterprise_delete-members](enterprise_delete-members.md) — 1481B
+- [enterprise_error-codes](enterprise_error-codes.md) — 2135B
+- [enterprise_general-response-schema](enterprise_general-response-schema.md) — 918B
+- [enterprise_get-active-members](enterprise_get-active-members.md) — 1972B
+- [enterprise_get-admin-logs](enterprise_get-admin-logs.md) — 5937B
+- [enterprise_get-ai-contribution-rate-by-commit](enterprise_get-ai-contribution-rate-by-commit.md) — 2836B
+- [enterprise_get-ai-contribution-rate-by-repository](enterprise_get-ai-contribution-rate-by-repository.md) — 2381B
+- [enterprise_get-ai-usage-statistics-for-members](enterprise_get-ai-usage-statistics-for-members.md) — 6703B
+- [enterprise_get-ai-usage-statistics-for-specified-departments](enterprise_get-ai-usage-statistics-for-specified-departments.md) — 6432B
+- [enterprise_get-ai-usage-statistics-for-the-enterprise](enterprise_get-ai-usage-statistics-for-the-enterprise.md) — 6761B
+- [enterprise_get-information-for-a-specified-department](enterprise_get-information-for-a-specified-department.md) — 1187B
+- [enterprise_get-mcp-usage-ranking-for-members](enterprise_get-mcp-usage-ranking-for-members.md) — 2068B
+- [enterprise_get-mcp-usage-ranking-for-specified-department](enterprise_get-mcp-usage-ranking-for-specified-department.md) — 2108B
+- [enterprise_get-mcp-usage-ranking-for-the-enterprise](enterprise_get-mcp-usage-ranking-for-the-enterprise.md) — 1204B
+- [enterprise_get-model-usage-for-members](enterprise_get-model-usage-for-members.md) — 3186B
+- [enterprise_get-openapi-logs](enterprise_get-openapi-logs.md) — 1609B
+- [enterprise_get-the-subdepartments-for-a-specified-parent-department](enterprise_get-the-subdepartments-for-a-specified-parent-department.md) — 1622B
+- [enterprise_get-user-list](enterprise_get-user-list.md) — 2497B
+- [enterprise_invite-members](enterprise_invite-members.md) — 2092B
+- [enterprise_manage-departments](enterprise_manage-departments.md) — 711B
+- [enterprise_manage-departments-doubao](enterprise_manage-departments-doubao.md) — 1399B
+- [enterprise_query-department-by-keyword](enterprise_query-department-by-keyword.md) — 1417B
+- [enterprise_query-usage-details-by-department](enterprise_query-usage-details-by-department.md) — 3200B
+- [enterprise_query-usage-details-by-member](enterprise_query-usage-details-by-member.md) — 4653B
+- [enterprise_query-usage-details-by-session-id](enterprise_query-usage-details-by-session-id.md) — 4176B
+- [enterprise_query-usage-limits-for-members](enterprise_query-usage-limits-for-members.md) — 2045B
+- [enterprise_reset-passwords-for-members](enterprise_reset-passwords-for-members.md) — 2214B
+- [enterprise_set-usage-limits-for-members](enterprise_set-usage-limits-for-members.md) — 3862B
+- [enterprise_trae-cn-enterprise-api](enterprise_trae-cn-enterprise-api.md) — 1112B
+- [enterprise_update-a-department](enterprise_update-a-department.md) — 1374B
+- [enterprise_update-members](enterprise_update-members.md) — 3118B
