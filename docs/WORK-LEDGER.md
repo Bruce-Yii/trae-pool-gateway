@@ -46,12 +46,26 @@
 
 - **当前未验证 / 阻塞**：
   - 能否创建官方 OpenAPI 凭据（接口实测通，返回 `code:1001` 不是 404；文档说"仅旗舰版"，我们是团队版）
-  - 备份调度是否真的每天跑（5 份里最后 1 份是调度任务产生的，但还没跨天）
-  - 审计发现的 55 条缺陷（52 + 子代理新增 12 减去重复），**已修 4 条**：
-    `Content-Length ValueError`、`OverflowError`、listen backlog、keepalive
-  - **`reuse-guard` 负向测试 26 个违规只拦住 8 个**（子代理实测），漏检集中在规则 1/2/3/8/9
+  - 备份调度是否真的每天跑。**5 份里唯一跨天的 `trae-pool-20261202-153800.tar.gz` 是 910 字节的 smoke 测试夹具**，
+    真实的 4 份全是 12-04 的 —— 比"全是今天"更严重
+  - **审计缺陷总数约 67 条（52 + 两个子代理 15+12 去重），已修 7 条**：
+    `Content-Length ValueError`、`OverflowError`、listen backlog、keepalive、smoke 删配置、harden 误报，加 `sourceBuild` 保护
+  - **`7866/cost/api` 无鉴权**：无 Key 返回 200，泄漏 10 个账号的 `uid`/`nick`/逐号 `prompt`/`cache`/`credits`
+    以及全部费用汇总。7864 同路径是 401。**7866 只在本机、未通过 tailnet 暴露，属于信任边界内，
+    但与 `docs/02a`「api_key 同时是管理员钥匙」的说法不一致**（改它会影响免登录体验，需用户定）
+  - **macOS 路径 100% 走不通**（子代理实测两个独立卡点）：
+    ① `build-from-source.sh` 从不产出 `app/config.example.json`（`app/` 整体 gitignored），
+       `install.sh:109/116` 硬编码读它 → `jq: error` → 留下 0 字节 config
+    ② 补上后 `reuse-guard.sh:141-151` 拿 darwin 二进制比 `linux-amd64` 锁值 → 永远 ✗ → `install.sh:123` 硬闸拒绝
+    `docs/02c` 写的"已支持 macOS"只验证了交叉编译，没验证安装流程
+  - **`reuse-guard` 负向测试 26 个违规只拦住 8 个**，漏检集中在规则 1/2/3/8/9。
+    最典型：用白名单内的 `console.enterprise.trae.cn` 拼出完整企业推理层
+    （`llm_raw_chat`/`llm_utils_chat`/`create_agent_task`），两个守卫都说 `✓`
   - **`pool-guard` 只校验 `policy.jq` 17 个字段里的 6 个**（`keepalive_*`、`agent_host`、
     `host_discovery`、`session_sticky.ttl`、`breaker_cooldown`、`soft_rate` 都不校验）
+  - **端口硬编码 52 处**（`start-all.sh` 21 处），环境变量仅 8 处
+  - **快照两种 schema 混存**：旧行带 `accounts`，当前脚本写出的不带
+  - **S9 没有 systemd 隔离**：在服务器上会写真实 `/etc/systemd/system/` 并 `enable --now`
 
 - **下一步**：见 `docs/TODO.md`（9 条待办，P0→P3）
 
@@ -93,7 +107,10 @@
 | 2026-12-04 | 用户要求按技能框架重整台账 | 补 D-07、N-06、当前共识、用户原文、错题闭环 | 已完成 | `7e9c451` |
 | 2026-12-04 | AGENTS.md 两次返工 | 先删流水账，后恢复有价值描述，最终 15 条 | 已验证 | `95523c8`、`8c09007`；详情见错题 |
 | 2026-12-04 | **子代理发现 keepalive 会全灭号池** | 关 keepalive（config + policy.jq）+ 清 10 个号的 `session_dead_fails` + 重启 | 已验证（阈值 3，现全部 0） | `4c0700a`；详情见下条 |
+| 2026-12-04 | **子代理发现 smoke.sh 会删 api_key** | 保护条件扩为「有真凭证 **或** 有已安装 api_key」 | 已验证（三场景 + 生产） | `678722d` |
+| 2026-12-04 | **子代理发现 harden.sh 在正确部署上误报** | 只看 Local Address 列 + 锚点，与 expose-tailnet 统一 | 已验证（双向） | `d801580` |
 | 2026-12-04 | 两个审计结论被修正 | 熔断机制正常（是轮转摊薄）；模型名大小写不影响缓存（钉扎企业网关后） | 已推翻旧结论 | 见「旧结论推翻」表 |
+| 2026-12-04 | 用户否掉台账行数上限 | 从 SKILL.md 和本文件删掉「超 400 行就归档」 | 已完成 | `f7d4ea1` |
 
 状态：已验证（附依据）/ 部分验证（写缺口）/ 未验证 / 失败或阻塞 / 已推翻。
 
