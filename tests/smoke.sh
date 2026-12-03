@@ -73,8 +73,25 @@ rm -f /tmp/_lock.out
 
 echo
 echo "── 6. 策略校验 pool-guard"
-if [ -d auths ] && [ -n "$(ls -A auths 2>/dev/null)" ]; then
-  echo "  SKIP：检测到真实凭证，不在生产环境做破坏性测试"
+
+# 破坏性分支会 rm -f config/config.json / rm -rf auths data，
+# 而本脚本被 pre-push 自动调用。原保护只看 auths/ 非空，
+# 漏掉「已 install 但还没加号」这一态：那时 config.json 里有真 api_key，
+# 一旦进分支，用户的 key 直接被删。
+# 2026-12-04 沙箱复现：auths 空 + config.json 有效 → 跑完 config/auths/data 全消失。
+# 所以保护条件扩为：有真实凭证 **或** 有已安装的 api_key。
+HAS_CREDS=0
+[ -d auths ] && [ -n "$(ls -A auths 2>/dev/null)" ] && HAS_CREDS=1
+HAS_KEY=0
+if [ -f config/config.json ]; then
+  _k="$(jq -r '.api_key // empty' config/config.json 2>/dev/null)"
+  [ -n "$_k" ] && HAS_KEY=1
+fi
+
+if [ "$HAS_CREDS" -eq 1 ] || [ "$HAS_KEY" -eq 1 ]; then
+  [ "$HAS_CREDS" -eq 1 ] && echo "  SKIP：检测到真实凭证，不在生产环境做破坏性测试"
+  [ "$HAS_CREDS" -eq 0 ] && echo "  SKIP：检测到已安装的 config.json（含 api_key），不做破坏性测试"
+  echo "        （CI 的干净检出没有这两样，破坏性用例在那里会正常跑）"
 else
   HAD_BACKUPS=0; [ -d backups ] && HAD_BACKUPS=1
   cleanup() { rm -f config/config.json; rm -rf auths data; [ "$HAD_BACKUPS" -eq 0 ] && rm -rf backups; }
