@@ -205,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
         if length is None:
             self._bad_length()
             return
+        # MAX_BODY 检查必须在这里也做一次：_relay 有，这里原来漏了。
+        # 2026-12-04 攻击测试发 Content-Length: 999999999999999999999，
+        # rfile.read() 抛 OverflowError: cannot fit 'int' into an index-sized integer。
+        if length > MAX_BODY:
+            self.send_error(413)
+            return
         body = self.rfile.read(length) if length else b""
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
         headers["Content-Length"] = str(len(body))
