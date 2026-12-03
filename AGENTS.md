@@ -24,6 +24,23 @@
 
 12. **隐私模式必须开启**：所有企业号入池时 `PrivacyMode` 必须为 `true`。`batch-login.js` 登录后校验，关着直接拒绝入池（除非显式 `--allow-privacy-off`）；`pool-guard.sh` 会检查 auths 里的记录。
 
+13. **服务端改动的验收必须在 Windows 侧做**：WSL 里 `curl 127.0.0.1:7865` 返回 200 **不算通过**。DSH 跑在 Windows，请求经 `wslrelay` 转发，Windows 侧的连接状态才是用户看到的真实状态。
+
+```powershell
+# 唯一合格的服务端验收
+foreach ($p in @(7864,7865,7866)) {
+  (Invoke-WebRequest "http://127.0.0.1:$p/healthz" -TimeoutSec 8 -UseBasicParsing).StatusCode
+}
+```
+
+两个服务端必须保持 `request_queue_size >= 256`、`daemon_threads=True`、`allow_reuse_address=True`（`ShimServer` / `PanelServer`）。Python 默认 backlog 是 **5**，DSH 的 SSE 长连接能把队列占满，症状是「WSL 内 200、Windows 侧全超时、换任何模型都一样」。
+
+**`wslrelay` 杀掉不会自愈**——不要 `Stop-Process wslrelay` 想「轻量重启」，只有 `wsl --shutdown` 能重建。代价是 WSL 里所有进程死掉，之后必须重跑 `start-all.sh`。
+
+14. **不在生产实例上跑攻击/压测探针**：审计、DoS 验证、并发测试一律打沙箱（`tests/scenarios.sh` 用 7899）。确实要在生产上验证，先说明「这会中断服务 N 秒」并等确认。这条是 2026-12-04 把 7865 打挂两次之后加的。
+
+15. **改共享 HTTP 解析代码要横向扫同类**：修 `Content-Length` 的 `ValueError` 时漏了 `OverflowError`，同一个文件两处、同一天复发。改这类代码必须 `grep` 全部读取点（`int(self.headers`、`rfile.read`）一次改完。
+
 ## 本项目的坑
 
 - **克隆后第一件事**：`./scripts/install-hooks.sh`。pre-push 钩子会在每次推送前跑 `reuse-guard` + `smoke`，不过就拒绝推送。没装钩子 = 只剩 CI 一道闸。
