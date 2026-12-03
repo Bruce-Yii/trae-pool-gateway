@@ -9,8 +9,11 @@ die() { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # 1) 审计：7864 是否被发布到公网
 say "检查 7864 监听地址"
-if ss -ltn 2>/dev/null | grep -E ':(7864)[[:space:]]' | grep -qE '(0\.0\.0\.0|\*|\[::\])'; then
-  die "7864 监听在公网地址！先改 docker-compose.yml：ports 用 127.0.0.1:7864:7864"
+# 只看 Local Address 列。`ss -ltn` 的 Peer Address 列恒为 `0.0.0.0:*`，
+# 整行 grep `0.0.0.0` 必然命中 → 在正确绑 127.0.0.1 的机器上也会误报。
+# 锚点写法与 expose-tailnet.sh 保持一致。
+if ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -qE '^(0\.0\.0\.0|\*|\[::\]):7864$'; then
+  die "7864 监听在公网地址！改 config 的 listen 为 127.0.0.1:7864，或用防火墙挡 7864"
 fi
 ss -ltn 2>/dev/null | grep -E ':7864' || warn "没看到 7864 在监听，服务可能没起"
 
