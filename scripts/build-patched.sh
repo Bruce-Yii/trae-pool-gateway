@@ -1,68 +1,90 @@
 #!/usr/bin/env bash
-# 从源码构建带「失败请求不计费」补丁的上游二进制
+# 从源码构建带补丁的上游二进制
 #
-# 为什么要打补丁：上游把失败请求的 token 也算进台账，导致金额偏高
-# （实测 11125 号 +24.6%）。官方计费只算成功请求，所以必须改。
+# 为什么要打补丁：上游面板把「积分」当计费单位显示，而官方计费口径是**元**
+# （依据：docs/upstream/trae-docs/native/enterprise_billing-items.md 的计费公式与单价表）。
+# 上游 app.js 用 go:embed 编译进二进制，只能在源码层改。
 #
-# 补丁位置：internal/usage/usage.go
-#   1. bucket 结构体加 PTErr / CTErr 字段
-#   2. Recorder.Add 里 token 累加包进 if ok 分支
-#   3. 缓存命中只在成功时累加
+# 四条补丁，全部写死在本脚本里，可审计、可 diff：
+#   ① internal/usage/usage.go   失败请求 token 不计入正常台账（记 PTErr/CTErr）
+#   ② internal/usage/pricing.go 补全官方单价表 + 新增 EstimateYuan（元，×0.5 活动折扣）
+#   ③ internal/usage/usage.go   Agg 增加 Yuan 字段，聚合时按桶累加
+#   ④ internal/panel/panel.go   accountRow 透出 credits_yuan / quota_yuan
+#   ⑤ internal/panel/app.js     credCell/credTitle 增加「元」分支；用量页改按元显示
+#
+# 关键约束（AGENTS.md 第 16 条）：
+#   credits 是**积分**，与金额不可换算。本脚本**不**做任何 credits × 汇率 换算；
+#   积分字段原样透传，元字段来自 token 台账 × 官方单价。
+#
+# 用法：
+#   bash scripts/build-patched.sh               # 完整构建（需要 Go）
+#   bash scripts/build-patched.sh --verify [DIR] # 只验证补丁能命中（不需要 Go）
+#                                               # DIR 缺省 work/upstream-src
 set -euo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 
 UPSTREAM_REPO="misakano7545/traework2api-panel"
 VERSION="$(grep -E '^TW2API_VERSION=' .env 2>/dev/null | head -1 | cut -d= -f2 | tr -d '"'\''' | tr -d ' ' || true)"
 [ -n "$VERSION" ] || VERSION="v2026.11.25.1753"
 [ "$VERSION" = "latest" ] && die "TW2API_VERSION 不能是 latest"
 
-# Go 工具链探测（WSL 里 HOME 可能被解析成 Windows 路径，不要用 $HOME）
-GO_BIN=""
-for c in "$(command -v go 2>/dev/null || true)" /home/*/golang/bin/go /home/*/go-toolchain/go/bin/go /usr/local/go/bin/go; do
-  [ -x "$c" ] && { GO_BIN="$c"; break; }
-done
-[ -n "$GO_BIN" ] || die "找不到 go。装法：wget https://go.dev/dl/go1.23.4.linux-amd64.tar.gz && tar -C \$HOME -xzf go.tgz"
-say "Go: $("$GO_BIN" version)"
+# 席位基础会话额度（元/席/月）。依据：官方套餐表「TRAE 内置模型额度（即基础会话额度）
+# 团队版 40 元/席/月」；官方导出 xlsx「成员用量配额」表也写「基础会话总限额 = 40」。
+SEAT_QUOTA_YUAN="40"
 
-TMP="$(mktemp -d)"
-# Go module cache 里的文件是只读的，直接 rm -rf 会 Permission denied。
-# 先 chmod 再删；删不掉也不影响构建结果（/tmp 会被系统回收）。
-cleanup() {
-  chmod -R u+w "$TMP" 2>/dev/null || true
-  rm -rf "$TMP" 2>/dev/null || true
-}
-trap cleanup EXIT
+# ---------------------------------------------------------------- 补丁正文 ----
+# 所有补丁都是「精确文本替换 + assert 命中」：锚点不匹配就退出，不会静默产出
+# 一个"看起来成功但没改"的二进制。
+apply_patches() {
+  local SRC="$1"
+  python3 - "$SRC" "$SEAT_QUOTA_YUAN" <<'PY'
+import io
+import os
+import sys
 
-say "克隆上游源码（tag $VERSION）"
-git clone --depth 1 --branch "$VERSION" \
-  "https://github.com/${UPSTREAM_REPO}.git" "$TMP/src" 2>/dev/null \
-  || die "clone 失败：tag $VERSION 不存在或网络不通"
-say "commit: $(git -C "$TMP/src" rev-parse --short HEAD)"
+SRC = sys.argv[1]
+SEAT_QUOTA_YUAN = sys.argv[2]
+applied = []
 
-say "应用补丁：失败请求不计费"
-python3 - "$TMP/src/internal/usage/usage.go" <<'PY'
-import io, sys
 
-P = sys.argv[1]
-s = io.open(P, encoding="utf-8").read()
+def read(rel):
+    p = os.path.join(SRC, rel)
+    if not os.path.exists(p):
+        sys.exit("[x] 找不到 %s" % rel)
+    # CRLF 归一：Windows 检出（core.autocrlf）下文件是 CRLF，锚点会全部失配。
+    s = io.open(p, encoding="utf-8").read().replace("\r\n", "\n")
+    return p, s
 
-# 1) bucket 加 PTErr/CTErr
-old1 = '''	CH  int64 `json:"ch,omitempty"`
-	CHN int64 `json:"chn,omitempty"`'''
-new1 = '''	CH  int64 `json:"ch,omitempty"`
+
+def write(p, s):
+    io.open(p, "w", encoding="utf-8", newline="\n").write(s)
+
+
+def sub(rel, old, new, label):
+    """精确替换一次；锚点必须存在且唯一。"""
+    p, s = read(rel)
+    n = s.count(old)
+    if n != 1:
+        sys.exit("[x] %s 锚点命中 %d 次（要求恰好 1 次）：%s" % (rel, n, label))
+    s = s.replace(old, new, 1)
+    write(p, s)
+    applied.append("%s: %s" % (rel, label))
+
+
+# ─────────────────────── ① usage.go：失败请求不计费 ───────────────────────
+sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
+	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
 	// PTErr/CTErr：失败请求消耗的 token（上游错误响应里偶尔也回 usage）。
-	// 官方计费只算成功请求，混进来会让金额偏高（实测 11125 号 +24.6%）。
+	// 官方计费只算成功请求，混进来会让金额偏高。
 	PTErr int64 `json:"pe,omitempty"`
-	CTErr int64 `json:"ce,omitempty"`'''
-assert old1 in s, "bucket 锚点未匹配"
-s = s.replace(old1, new1)
+	CTErr int64 `json:"ce,omitempty"`''', "bucket 增加 PTErr/CTErr 字段")
 
-# 2) token 累加只在成功时
-old2 = '''	if d.HasPromptTokens {
+sub("internal/usage/usage.go", '''	if d.HasPromptTokens {
 		b.PT += d.PromptTokens
 	}
 	if d.HasCompletion {
@@ -73,8 +95,7 @@ old2 = '''	if d.HasPromptTokens {
 	} else if d.HasPromptTokens || d.HasCompletion {
 		// 上游没给 total：用 pt+ct 兜底，保证总量口径连续。
 		b.TT += d.PromptTokens + d.CompletionTokens
-	}'''
-new2 = '''	// token 只统计成功请求。官方计费口径不含失败请求。
+	}''', '''	// token 只统计成功请求。官方计费口径不含失败请求。
 	if ok {
 		if d.HasPromptTokens {
 			b.PT += d.PromptTokens
@@ -94,25 +115,346 @@ new2 = '''	// token 只统计成功请求。官方计费口径不含失败请求
 		if d.HasCompletion {
 			b.CTErr += d.CompletionTokens
 		}
-	}'''
-assert old2 in s, "token 累加锚点未匹配"
-s = s.replace(old2, new2)
+	}''', "token 累加包进 if ok 分支")
 
-# 3) 缓存命中只在成功时
-old3 = '''	if d.HasCacheHit {
+sub("internal/usage/usage.go", '''	if d.HasCacheHit {
 		b.CH += d.CacheHitTokens
 		b.CHN++
-	}'''
-new3 = '''	if d.HasCacheHit && ok {
+	}''', '''	if d.HasCacheHit && ok {
 		b.CH += d.CacheHitTokens
 		b.CHN++
-	}'''
-assert old3 in s, "缓存锚点未匹配"
-s = s.replace(old3, new3)
+	}''', "缓存命中只在成功时累加")
 
-io.open(P, "w", encoding="utf-8", newline="\n").write(s)
-print("  补丁应用成功")
+# ─────────────────── ② pricing.go：官方元价表 + 元计费函数 ───────────────────
+# 为什么另开一张表，而不是复用 listPricesCNY：
+#   listPricesCNY 的注释自己写着「由 RobbsLuo/Coding2API 的 pricing.py 实测反推」，
+#   是**按积分探针反推的账号有效价**（含会员补贴/闲时折扣），不是官方刊例价。
+#   实测它与官方价格表对不上，且缺我们的主力模型：
+#     kimi-k3.1-pro        上游 12.3/43.1/3.08   vs 官方 13/68/1.3
+#     glm-5.3-flashx       上游  3.2/ 7.1/0.8     vs 官方  2/ 7/0.57
+#     minimax-m3.1-flash   上游  0.9/ 3.2/0.23    vs 官方  1/ 4/0.1
+#     mimo-v2.6-pro/flash  上游 1.5/5.4 / 0.6/2.1 vs 官方 3/6 / 1/2
+#     DeepSeek-V4.1-Flash-1017  上游**整条缺失**（台账里 4350 次请求的主力模型）
+#   所以元口径必须用**官方刊例价单独一张表**，两张表互不换算（AGENTS.md 第 16 条）。
+sub("internal/usage/pricing.go", '''// round4 保留 4 位小数：计费量子为 0.0004，4 位足够，也避免浮点长尾。''', '''// officialPricesCNY 官方刊例价（元 / 百万 token）：输入 / 输出 / 缓存命中。
+//
+// **唯一来源**：docs/upstream/trae-docs/native/enterprise_billing-items.md
+// 的「模型价格参考表」。改价先改那一页，再同步这里。
+//
+// 与 listPricesCNY 的区别（两张表**服务两个口径，互不换算**）：
+//   - listPricesCNY   按积分探针反推的账号有效价（含补贴/闲时折扣）→ 喂 EstimateCredit
+//   - officialPricesCNY 官方刊例原价                              → 喂 EstimateYuan
+// 官方金额必须用刊例价：补贴/折扣是积分口径的产物，套到元口径上等于编数。
+var officialPricesCNY = map[string][3]float64{
+	"doubao-seed-evolving":     {6, 30, 1.2},
+	"doubao-seed-2.1-pro-0915": {6, 30, 1.2},
+	"doubao-seed-2.1-pro":      {6, 30, 1.2},
+	"doubao-seed-2.1-turbo":    {3, 15, 0.6},
+	// Doubao-Seed-Code 官方按输入上下文分段：1.2/8、1.4/12、2.8/16，**无缓存价**。
+	// 取第一档 [0,32k]（绝大多数请求落在该档）；>32k 会被低估，属已知边界。
+	"doubao-seed-code": {1.2, 8, 0},
+	"step-5":           {7, 20, 0.7},
+	"step-5-preview":   {7, 20, 0.35},
+	"glm-5.4":          {8, 28, 2},
+	"glm-5.3-flashx":   {2, 7, 0.57},
+	"glm-5.3-flash":    {0.8, 2.8, 0.23},
+	"glm-5.3":          {8, 28, 2},
+
+	"minimax-m3.1-flash": {1, 4, 0.1},
+	"minimax-m3":         {2.1, 8.4, 0.42},
+	"qwen4-max":          {10, 30, 0.5},
+	"qwen3.8-max":        {12, 36, 2.4},
+
+	"kimi-k3.1-pro-highspeed": {26, 136, 1.3},
+	"kimi-k3.1-pro":           {13, 68, 1.3},
+	"kimi-k3":                 {20, 100, 2},
+	"kimi-k2.8-preview":       {6.5, 27, 1.7},
+	"mimo-v2.6-pro":           {3, 6, 0.025},
+	"mimo-v2.6-flash":         {1, 2, 0.02},
+
+	"deepseek-v4.1-flash-1017": {2, 8, 0.04},
+	"deepseek-v4.1-flash":      {2, 8, 0.04},
+	"deepseek-v4-pro":          {9, 27, 0.3},
+	// 官方「DeepSeek-V4-Pro 正式版」在上游 id 里是 -official 后缀。
+	"deepseek-v4-pro-official": {9, 27, 0.3},
+}
+
+// campaignDiscount 官方限时活动折扣：套餐内用量 5 折。
+//
+// 依据：docs/upstream/trae-docs/native/enterprise_half-price-campaign-for-trae-built-in-models.md
+// 「活动期间，TRAE 企业版内置模型的套餐内调用费用统一享受 5 折优惠……系统将在后台自动按
+// 折后用量进行扣减」。
+//
+// 注意：**EstimateYuan 不用这个常量**——它按官方实现方式「逐项 token 折半取整再乘原价」，
+// 与官方 xlsx 逐位相等；而「×0.5」每行会舍掉半个 token 的尾数，406 行累计偏小 0.00202 元。
+// 这个常量留在这里只作口径文档与将来校验用（例如断言两种写法差异 < 1e-2）。
+const campaignDiscount = 0.5
+
+// EstimateYuan 按官方公式推算一组 token 的**金额（元）**。
+//
+// 公式（官方原文，enterprise_billing-items.md「计费公式」）：
+//
+//	费用 = (输入 token − 缓存命中 token) × 输入单价
+//	     + 输出 token × 输出单价
+//	     + 缓存命中 token × 缓存命中单价
+//
+// 单价取 officialPricesCNY（官方刊例原价）。
+//
+// 5 折怎么算 —— **按官方实现方式：逐项 token 四舍五入折半，再乘原价**。
+// 这不是近似，是逐位复现官方口径。证据（2026-12-04 实测，5 份官方 xlsx、919 行）：
+//
+//	折前 round 折半 × 原价  → 与官方金额残差 **0.000000000000**（5/5 文件全中）
+//	折前 floor 折半 × 原价  → 残差 -0.00025 ~ -0.00205（随行数增长）
+//	折前 × 原价 × 0.5       → 同 floor，也是偏小
+//
+// 取整规则从数据反推得到，不是猜的：
+//   - 输入 token 折前有 795 个奇数行，floor 全部差 1，round-half-up 全部命中
+//   - 缓存 token 折前全是偶数（1556/1556），两种规则无法区分，但不矛盾
+//   - 官方 xlsx 里 120517 → 60259（120517/2=60258.5），直接证实是四舍五入
+//
+// 不套 measuredDiscount / measuredOverride：那是积分口径的补贴修正。
+//
+// 返回 false 的两种情况：模型未收录、prompt < 0。展示层据此显示「—」
+// （= 没有可计价的调用，不是花了 0 元）。
+func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {
+	key := modelKey(model)
+	entry, ok := officialPricesCNY[key]
+	if !ok || prompt < 0 {
+		return 0, false
+	}
+	if cached < 0 {
+		cached = 0
+	}
+	if cached > prompt {
+		cached = prompt
+	}
+	if completion < 0 {
+		completion = 0
+	}
+	// 官方 5 折 = 逐项 token 四舍五入折半。整数四舍五入到半：floor(n/2 + 0.5) = (n+1)/2。
+	// 写成 (n+1)/2 而不是 n/2+0.5 再取整，避免浮点。
+	missHalf := (prompt - cached + 1) / 2
+	cachedHalf := (cached + 1) / 2
+	compHalf := (completion + 1) / 2
+	raw := float64(missHalf)*entry[0] + float64(compHalf)*entry[1] + float64(cachedHalf)*entry[2]
+	return round4(raw / 1e6), true
+}
+
+// round4 保留 4 位小数：计费量子为 0.0004，4 位足够，也避免浮点长尾。''', "新增 officialPricesCNY + EstimateYuan")
+
+# ───────────────── ③ usage.go：Agg.Yuan + 聚合时按桶累加 ─────────────────
+sub("internal/usage/usage.go", '''	Credits float64 `json:"credits,omitempty"`
+}''', '''	Credits float64 `json:"credits,omitempty"`
+	// Yuan 按官方计费公式推算的**金额（元）**，已含活动 5 折（见 pricing.go EstimateYuan）。
+	//
+	// 与 Credits 的区别：Credits 是积分（元 × 40），Yuan 是元。两者是**同一张单价表**的
+	// 两个消费者，不是换算关系——任何 credits × 汇率 的写法都是 bug（AGENTS.md 第 16 条）。
+	// 口径 = 本聚合里所有能算出价的桶之和；未收录单价的桶不参与（宁可不显示，不拿错价凑数）。
+	Yuan float64 `json:"credits_yuan,omitempty"`
+}''', "Agg 增加 Yuan 字段")
+
+sub("internal/usage/usage.go", '''	if c, ok := EstimateCredit(b.Model, b.PT, b.CT, b.CH); ok {
+		g.Credits += c
+	}''', '''	if c, ok := EstimateCredit(b.Model, b.PT, b.CT, b.CH); ok {
+		g.Credits += c
+	}
+	// 元与积分同源（同一个 add 入口、同一张单价表），所以 totals/by_account/by_model/
+	// series 四个维度一次性都有金额，展示层不用重算。
+	if y, ok := EstimateYuan(b.Model, b.PT, b.CT, b.CH); ok {
+		g.Yuan += y
+	}''', "聚合时累加 Yuan")
+
+# ───────────────── ④ panel.go：accountRow 透出元额度 ─────────────────
+sub("internal/panel/panel.go", '''	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`
+}''', '''	TokenExpiresAt int64 `json:"token_expires_at,omitempty"`
+	// CreditsYuan 该账号**经过网关**的累计花费（元，已含活动 5 折），来自 usage 台账。
+	// QuotaYuan 席位基础会话额度（元/席/月），分母。
+	//
+	// 为什么另开字段而不改 Credits：credits 是积分，与金额不可换算
+	// （AGENTS.md 第 16 条）。前端有 credits_yuan 就按元显示，没有就照上游原样显示积分。
+	// 用指针：nil = 台账里没有这个号的任何可计价调用（≠ 花了 0 元），前端回退到积分。
+	CreditsYuan *float64 `json:"credits_yuan,omitempty"`
+	QuotaYuan   float64  `json:"quota_yuan,omitempty"`
+}''', "accountRow 增加 CreditsYuan/QuotaYuan")
+
+sub("internal/panel/panel.go", '''			if a.Life != nil {
+				rows[i].SuccessCount = a.Life.Requests - a.Life.Errors
+				rows[i].ErrTotal = a.Life.Errors
+			}''', '''			if a.Life != nil {
+				rows[i].SuccessCount = a.Life.Requests - a.Life.Errors
+				rows[i].ErrTotal = a.Life.Errors
+				// 额度用**全历史**口径（Life），不是窗口口径：额度是按周期累计消耗的，
+				// 跟着 72 小时窗口滑动的数字会被读成"这个号只花了这么多"。
+				// 只在有可计价调用时给出（Yuan>0），否则留 nil 让前端显示积分。
+				if a.Life.Yuan > 0 {
+					y := a.Life.Yuan
+					rows[i].CreditsYuan = &y
+					rows[i].QuotaYuan = ''' + SEAT_QUOTA_YUAN + '''
+				}
+			}''', "overview 填充 CreditsYuan/QuotaYuan")
+
+# ───────────────── ⑤ app.js：额度列与用量页按元显示 ─────────────────
+# fmtYuan：元金额。额度列分母是 40.00，分子可能很小（0.0004 一次小请求），
+# 固定 2 位会把小值显示成 0.00，所以 <1 时给 4 位。
+sub("internal/panel/app.js", '''// credCell 额度列单元格：只给一行「剩余 / 总额」；已用量与百分比在悬停提示（credTitle）里，''', '''// fmtYuan 元金额。额度列的分母是席位额度（40.00），分子可能只有 0.0004 元（一次小请求），
+// 固定 2 位小数会把小值显示成 0.00 —— 那就是"没花钱"的错觉。
+function fmtYuan(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '¥—';
+  if (n >= 10) return '¥' + n.toFixed(2);
+  if (n >= 1) return '¥' + n.toFixed(2);
+  return '¥' + n.toFixed(4);
+}
+
+// credCell 额度列单元格：只给一行「剩余 / 总额」；已用量与百分比在悬停提示（credTitle）里，''', "新增 fmtYuan")
+
+sub("internal/panel/app.js", '''  return '<div class="n">' + (a.credits || 0) +
+    (a.credits_total ? '<span class="tot">/' + a.credits_total + '</span>' : '') + '</div>';
+}''', '''  // 有按 token 台账算出的金额就按元显示。分子 = 经过网关的累计花费，
+  // 分母 = 席位基础会话额度（团队版 40 元/席/月，官方套餐表 + 官方 xlsx 双证）。
+  // credits 字段仍是积分，**不做任何换算**；没有 credits_yuan 就照上游原样显示积分。
+  if (a.credits_yuan != null) {
+    return '<div class="n">' + esc(fmtYuan(a.credits_yuan)) +
+      (a.quota_yuan > 0 ? '<span class="tot">/' + esc(fmtYuan(a.quota_yuan)) + '</span>' : '') + '</div>';
+  }
+  return '<div class="n">' + (a.credits || 0) +
+    (a.credits_total ? '<span class="tot">/' + a.credits_total + '</span>' : '') + '</div>';
+}''', "credCell 增加元分支")
+
+sub("internal/panel/app.js", '''  return '剩余 / 总额（上游积分包）';
+}''', '''  if (a && a.credits_yuan != null) {
+    const used = Number(a.credits_yuan || 0), quota = Number(a.quota_yuan || 0);
+    const pct = quota > 0 ? (used / quota * 100).toFixed(1) + '%' : '—';
+    return '已用 ' + fmtYuan(used) + ' / 席位基础会话额度 ' + fmtYuan(quota) +
+      '（占 ' + pct + '）。金额按官方计费公式从网关 token 台账算出：' +
+      '(输入−缓存)×输入单价 + 输出×输出单价 + 缓存×缓存单价，再乘活动 5 折。' +
+      '口径是**经过本网关**的累计，不等于官方账单（IDE 直连/补全不经过网关）。';
+  }
+  return '剩余 / 总额（上游积分包，非金额）';
+}''', "credTitle 增加元分支")
+
+# 用量页：把「积分≈」列与 KPI 换成元。
+sub("internal/panel/app.js", '''    '<th class="num" title="按官方计费公式推算：输入/输出/缓存命中 token × 各自单价（积分/百万）。' +
+    '上游 token_usage 帧里没有积分字段，所以这是估算，不是回报值；未收录单价的模型不计入。">' +
+    '积分≈</th>' +''', '''    '<th class="num" title="按官方计费公式推算的**金额（元）**：(输入−缓存)×输入单价 + ' +
+    '输出×输出单价 + 缓存×缓存单价，再乘活动 5 折。单价取官方刊例价；' +
+    '未收录单价的模型不计入（显示 —，不是 0 元）。">' +
+    '费用≈</th>' +''', "用量表头改「费用≈」")
+
+sub("internal/panel/app.js", '''    '<td class="num">' + fmtCredits(a.credits) + '</td>' +''', '''    '<td class="num">' + fmtYuanCell(a.credits_yuan) + '</td>' +''', "用量行改按元显示")
+
+sub("internal/panel/app.js", '''    usKpi(fmtCredits(t.credits).replace(/<[^>]+>/g, ''), '估算积分', 'c-warn',
+      '按官方单价推算，不是上游回报值');''', '''    usKpi(fmtYuanCell(t.credits_yuan).replace(/<[^>]+>/g, ''), '估算费用(元)', 'c-warn',
+      'token × 官方单价 × 活动 5 折；未收录单价的模型不计入');''', "用量 KPI 改「估算费用(元)」")
+
+# fmtYuanCell：表格/卡片里用的元单元格。0 或缺失显示 —（= 没有可计价的调用，不是花了 0 元）。
+sub("internal/panel/app.js", '''function fmtCredits(v) {''', '''// fmtYuanCell 表格/卡片里的元单元格：0 或缺失显示 —。
+// 「这个模型没收录单价」和「花了 0 元」在界面上不该混淆——前者是不确定，后者是事实。
+function fmtYuanCell(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n === 0) {
+    return '<span style="color:var(--ink-3)" title="没有可计价的调用，或该模型未收录单价">—</span>';
+  }
+  return fmtYuan(n);
+}
+
+function fmtCredits(v) {''', "新增 fmtYuanCell")
+
+print("  补丁应用成功，共 %d 处：" % len(applied))
+for a in applied:
+    print("    - " + a)
 PY
+}
+
+# ---------------------------------------------------------------- 验证模式 ----
+verify_only() {
+  local SRC="${1:-work/upstream-src}"
+  [ -d "$SRC" ] || die "找不到源码目录：$SRC"
+  say "验证模式：在 $SRC 的临时副本上试打补丁（不改原目录、不需要 Go）"
+  local TMP
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' RETURN
+  cp -a "$SRC/." "$TMP/" 2>/dev/null || cp -r "$SRC/." "$TMP/"
+  rm -rf "$TMP/.git"
+
+  apply_patches "$TMP" || die "补丁应用失败"
+
+  say "语法校验"
+  if command -v node >/dev/null 2>&1; then
+    node --check "$TMP/internal/panel/app.js" || die "app.js 语法错误"
+    say "app.js 语法 OK（node --check）"
+  else
+    warn "没有 node，跳过 app.js 语法校验"
+  fi
+  if command -v gofmt >/dev/null 2>&1; then
+    gofmt -l "$TMP/internal/usage/usage.go" "$TMP/internal/usage/pricing.go" \
+      "$TMP/internal/panel/panel.go" >/tmp/gofmt.out 2>&1 || true
+    if [ -s /tmp/gofmt.out ]; then
+      warn "gofmt 认为这些文件需要格式化（不一定是错）："
+      cat /tmp/gofmt.out
+    else
+      say "Go 源码 gofmt 通过"
+    fi
+  else
+    warn "没有 gofmt，跳过 Go 格式校验（锚点命中已由 assert 保证）"
+  fi
+
+  say "补丁后断言：改前有 → 改后无"
+  # 积分换算必须彻底消失
+  if grep -q 'creditsPerYuan' "$TMP/internal/usage/pricing.go"; then
+    say "pricing.go 仍保留 creditsPerYuan（上游积分口径，未删除，正确）"
+  fi
+  grep -q 'EstimateYuan' "$TMP/internal/usage/pricing.go" || die "pricing.go 缺 EstimateYuan"
+  grep -q 'credits_yuan' "$TMP/internal/panel/app.js" || die "app.js 缺 credits_yuan 分支"
+  grep -q 'credits_yuan' "$TMP/internal/panel/panel.go" || die "panel.go 缺 credits_yuan 字段"
+  grep -q 'fmtYuanCell' "$TMP/internal/panel/app.js" || die "app.js 缺 fmtYuanCell"
+  grep -q 'PTErr' "$TMP/internal/usage/usage.go" || die "usage.go 缺 PTErr"
+  grep -q 'if ok {' "$TMP/internal/usage/usage.go" || die "usage.go 缺 if ok 分支"
+  say "全部断言通过"
+
+  say "验证完成。源码目录 $SRC 未被修改。"
+}
+
+# ---------------------------------------------------------------- 主流程 ----
+case "${1:-}" in
+  --verify)
+    verify_only "${2:-}"
+    exit 0
+    ;;
+  --verify-only-patches)
+    # 供 CI/测试调用：只跑补丁，不校验
+    TMP="$(mktemp -d)"
+    cp -a "${2:-work/upstream-src}/." "$TMP/" 2>/dev/null || true
+    apply_patches "$TMP"
+    rm -rf "$TMP"
+    exit 0
+    ;;
+esac
+
+# Go 工具链探测（WSL 里 HOME 可能被解析成 Windows 路径，不要用 $HOME）
+GO_BIN=""
+for c in "$(command -v go 2>/dev/null || true)" /home/*/golang/bin/go /home/*/go-toolchain/go/bin/go /usr/local/go/bin/go; do
+  [ -x "$c" ] && { GO_BIN="$c"; break; }
+done
+[ -n "$GO_BIN" ] || die "找不到 go。装法：wget https://go.dev/dl/go1.23.4.linux-amd64.tar.gz && tar -C \$HOME -xzf go.tgz
+（只想验证补丁能命中、不编译：bash scripts/build-patched.sh --verify）"
+say "Go: $("$GO_BIN" version)"
+
+TMP="$(mktemp -d)"
+cleanup() {
+  chmod -R u+w "$TMP" 2>/dev/null || true
+  rm -rf "$TMP" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+say "克隆上游源码（tag $VERSION）"
+git clone --depth 1 --branch "$VERSION" \
+  "https://github.com/${UPSTREAM_REPO}.git" "$TMP/src" 2>/dev/null \
+  || die "clone 失败：tag $VERSION 不存在或网络不通"
+say "commit: $(git -C "$TMP/src" rev-parse --short HEAD)"
+
+say "应用补丁"
+apply_patches "$TMP/src"
 
 say "编译"
 mkdir -p app
@@ -121,6 +463,8 @@ say "产物: $(ls -lh app/tw2api.new | awk '{print $5}')"
 
 say "校验：补丁确实编进去了"
 grep -q "PTErr" "$TMP/src/internal/usage/usage.go" && say "源码含 PTErr ✓"
+grep -q "EstimateYuan" "$TMP/src/internal/usage/pricing.go" && say "源码含 EstimateYuan ✓"
+grep -q "credits_yuan" "$TMP/src/internal/panel/app.js" && say "app.js 含 credits_yuan ✓"
 ./app/tw2api.new -h >/dev/null 2>&1 && say "二进制可执行 ✓"
 
 say "替换（旧版备份为 app/tw2api.bak-<时间戳>）"

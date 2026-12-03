@@ -7,11 +7,10 @@
 
 实测（2026-12-03）：
   - session_id 内容不重要（随机 UUID 即可），缓存按 prompt 前缀命中
-  - 经本壳后：首次 cache_read=0，第二次 28032/28044 = 99.9%，扣费 0.78 -> 0.08
+  - 经本壳后：首次 cache_read=0，第二次 28032/28044 = 99.9%，扣费大幅下降
 
-另外挂一个只读的成本看板：GET /cost（页面）与 GET /cost/api（JSON）。
-数据来自网关的 /panel/api/usage，按官方价格表换算成金额。
-不进入 /v1 路径，不影响客户端。
+本壳**不做任何计费**：金额由源码补丁在后端按 token × 官方单价算好
+（见 scripts/cost_report.py 顶部口径），这里只转发。
 """
 import http.client
 import json
@@ -67,13 +66,9 @@ def normalize_model(obj):
 PANEL_HOST = "127.0.0.1"
 PANEL_PORT = int(os.environ.get("TW2API_PANEL_PORT", "7866"))
 
-# 积分 → 元 换算（企业版：每席位 500 积分 = 40 元）
-CREDIT_TO_YUAN = 0.08
-
-
-
-# 注入到面板 app.js 末尾的补丁：把额度列与合计卡从积分改成元。
-# 用「包一层原函数」的方式，不改上游代码本身；上游函数改名则补丁自动失效（回退显示积分）。
+# 注：本壳**没有**任何积分/金额换算常量。
+# credits 是积分、与金额不可换算（AGENTS.md 第 16 条）；
+# 金额由源码补丁在后端按 token × 官方单价算（唯一实现见 scripts/cost_report.py）。
 
 
 class Handler(BaseHTTPRequestHandler):
