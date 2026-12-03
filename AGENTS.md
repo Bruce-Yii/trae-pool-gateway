@@ -49,6 +49,8 @@ foreach ($p in @(7864,7865,7866)) {
 
 15. **改共享 HTTP 解析代码要横向扫同类**：`grep` 全部读取点（`int(self.headers`、`rfile.read`）一次改完，不要只修报错的那一处——同一处解析往往有多个异常类型（`ValueError` 修完还有 `OverflowError`），隔一个提交就会复发。
 
+16. **`credits` 与金额不可换算**：上游 `internal/pool/pool.go` 明文写「两种单位不可换算，任何把它们相加/比较的地方都是 bug」。`credits`/`credits_limit` 是积分，`basic_usage`/`basic_usage_limit` 是额度（国内元、国际美元）。面板按口径分显示，禁止任何 `credits × 汇率` 换算。
+
 ## 本项目的坑
 
 - **克隆后第一件事**：`./scripts/install-hooks.sh`。pre-push 钩子会在每次推送前跑 `reuse-guard` + `smoke`，不过就拒绝推送。没装钩子 = 只剩 CI 一道闸。
@@ -65,7 +67,7 @@ foreach ($p in @(7864,7865,7866)) {
 <!-- collab-ledger:begin -->
 ## 项目协作台账
 
-开工先读 `docs/WORK-LEDGER.md` 的当前共识、最近记录和未闭环纠偏，并加载 `agent-collab-ledger` Skill 读取公共规则；若宿主无法发现该 Skill，再读 `projects/agent-collab-ledger/docs/GLOBAL-COLLAB-RULES.md`。重要决定、用户重要原文、实质推进或失败、犯错纠偏、旧结论推翻及交接，当轮主动更新，无需用户提醒；普通问答不灌水。真实状态须带依据与未验证边界。
+开工先读 `docs/WORK-LEDGER.md` 的当前共识、最近记录和未闭环纠偏，并加载 `agent-collab-ledger` Skill 读取公共规则；若宿主无法发现该 Skill，再读 `../agent-collab-ledger/docs/GLOBAL-COLLAB-RULES.md`。重要决定、用户重要原文、实质推进或失败、犯错纠偏、旧结论推翻及交接，当轮主动更新，无需用户提醒；普通问答不灌水。真实状态须带依据与未验证边界。
 
 台账**不复制** `PROJECT.md` / `PROBLEMS.md` / `TODO.md` / `REFLECTIONS.md` 的内容，只登记职责与补缺口：
 

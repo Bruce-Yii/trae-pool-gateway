@@ -24,6 +24,30 @@
   - D-03：**签到必须关**（依据：issue #190，BLOCKED 集中在签到链路）
   - D-04：**三进程分离**，改面板只重启 7866，不动模型链路（依据：会话 12-03 03:57 用户指出"为什么改面板要懂网关啊"）
   - D-05：**计费按 token × 官方单价**，不用 `credits × 0.08`（依据：官方 xlsx 逐位验证，误差 3e-7）
+  - D-09：**`credits` 与金额「不可换算」——这是上游源码的明文约束**
+    上游 `internal/pool/pool.go` 注释原文：
+    > 额度口径：上游两份计费体系字段不同名也**不可换算**。
+    > 关键约束：两种单位不可换算，任何把它们相加/比较的地方都是 bug。
+
+    上游 `internal/upstream/client.go` 字段定义：
+    ```
+    CreditsLimit     float64 `json:"credits_limit"`      // 积分
+    BasicUsageLimit  float64 `json:"basic_usage_limit"`  // 国际版美元额度（Free plan=1=$1，Pro=20）
+    BonusUsageLimit  float64 `json:"bonus_usage_limit"`  // 赠送额度
+    ```
+
+    **所以 `credits × 0.08` 不是"算错"，是违反了上游的架构约束。**
+    面板只该按口径分显示：`credits` 显示积分，`basic_usage` 显示元。
+
+  - D-08：**三层额度是三个不同的东西，不能混**（依据：上游二进制结构体 + 官方文档消耗顺序）
+    ```
+    credits_limit     / credits_amount      → 积分额度（面板显示的 500）
+    basic_usage_limit / basic_usage_amount  → 基础会话额度（官方 xlsx「基础会话总限额 = 40」）
+    bonus_usage_limit / bonus_usage_amount  → 加量包额度
+    ```
+    官方消耗顺序：① 基础会话 ② 加量包 ③ 按量计费。**积分不在消耗顺序里。**
+    所以：面板的 `credits=472/500` 是积分额度，不是 40 元，**对话不扣它**。
+    实测：发一次真实请求（+38 prompt tokens、+1 request），`credits` 和 `usage.credits` 都不变。
   - D-06：**额度是每号独立的**，不是共享池（依据：共享额度池仅旗舰版，我们是团队版 `saas_product_type=221`；实测 10 个号 `credits_total` 全是 500）
   - D-07：**两套服务端参数必须按 Windows 侧验收**（`request_queue_size=256`、`daemon_threads`、`allow_reuse_address`）。WSL 内部 curl 200 不代表能用——DSH 在 Windows 侧，走 wslrelay。（依据：2026-12-04 7865 事故，见错题）
 
@@ -135,6 +159,8 @@
 | 2026-12-03 | 企业版不支持反代 | 支持，需企业租户网关 + 企业名录 + `session_id` | 打错端点导致 401 误读；补实验后跑通 |
 | 2026-12-04 | 共享额度池可能开着 | 没开，每号额度独立 | 官方文档：池化仅旗舰版；我们团队版；实测 10 号 `credits_total` 全 500 |
 | 2026-12-04 | 「熔断从不触发」 | **机制正常**，是轮转摊薄 | 子代理沙箱：死上游连发 12 次 → 10 个号全 `breaker x1`。真实根因是单次失败换 3 个号（`MaxRotate=3` 硬编码），各 `errCount=1` 到不了阈值 2，后续成功又清零。`4001` 走 `ErrNone` 不罚号是**正确设计**（上游源码注释写明） |
+| 2026-12-04 | 「`credits` 可以换算成元（×0.08）」 | **不可换算，上游源码明文约束** | 上游 `pool.go`：「两种单位不可换算，任何把它们相加/比较的地方都是 bug」 |
+| 2026-12-04 | 「credits=500 是 40 元额度，1 credit = 0.08 元」 | **500 是积分额度，40 元是基础会话额度，两者无关** | 上游二进制结构体 `credits_limit` / `basic_usage_limit` / `bonus_usage_limit` 是三独立字段；官方 xlsx 列名「基础会话总限额 = 40」；实测发请求后 `credits` 不变 |
 | 2026-12-04 | 「模型名大小写敏感导致不分配缓存」 | **已不成立** | 钉扎企业网关后，直连 7864 测四种写法，冷→热全是 `0→2432→2432`，单价都 ~0.0300/ktok。账本里 `deepseek-v4.1-flash` 的 164 次 0% 缓存**全在 12-03 00:32 钉扎之前**。真正的开关是 `agent_host`。`MODEL_ALIAS` 10 条里只有 `cn:deepseek-v4-pro` 真必要 |
 
 ## 三、用户重要原文
