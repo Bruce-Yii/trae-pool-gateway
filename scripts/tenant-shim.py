@@ -252,8 +252,25 @@ class Handler(BaseHTTPRequestHandler):
         self._relay("GET")
 
 
+class ShimServer(ThreadingHTTPServer):
+    """listen backlog 默认只有 5，Windows→WSL 的 wslrelay 会积压大量
+    CLOSE_WAIT / FIN_WAIT 连接，把队列占满后新连接直接超时。
+
+    2026-12-04 实测：Windows 侧 curl localhost:7865 全部超时，
+    WSL 内部 curl 127.0.0.1:7865 = 200，netstat 看到 20+ 条卡死连接，
+    而 ss 显示 `LISTEN 0  5` —— backlog 5 是根因。
+
+    daemon_threads 让主线程退出时不被子线程拖住；
+    allow_reuse_address 让重启立刻复用端口，不进 TIME_WAIT。
+    """
+
+    request_queue_size = 256
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def main():
-    srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    srv = ShimServer((LISTEN_HOST, LISTEN_PORT), Handler)
     print(f"[tenant-shim] http://{LISTEN_HOST}:{LISTEN_PORT}  ->  gateway {UPSTREAM_HOST}:{UPSTREAM_PORT}", flush=True)
     print(f"[tenant-shim]   /v1/*   API（自动补 session_id）", flush=True)
     print(f"[tenant-shim]   /cost   成本看板", flush=True)

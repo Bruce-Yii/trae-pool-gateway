@@ -707,8 +707,19 @@ class Handler(BaseHTTPRequestHandler):
         self._proxy("HEAD")
 
 
+class PanelServer(ThreadingHTTPServer):
+    """同 tenant-shim：backlog 默认 5 太小，wslrelay 积压会占满队列。
+
+    2026-12-04 实测 Windows 侧访问超时、WSL 内部 200，根因就是 backlog。
+    """
+
+    request_queue_size = 256
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def main():
-    srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
+    srv = PanelServer((LISTEN_HOST, LISTEN_PORT), Handler)
     print(f"[panel-proxy] http://{LISTEN_HOST}:{LISTEN_PORT} -> gateway {UPSTREAM_HOST}:{UPSTREAM_PORT}", flush=True)
     print(f"[panel-proxy]   /panel/  面板（积分→元、免登录）", flush=True)
     print(f"[panel-proxy]   /cost    成本看板", flush=True)
