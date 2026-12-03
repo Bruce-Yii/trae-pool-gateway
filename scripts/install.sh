@@ -104,6 +104,12 @@ if [ "$GOT_SHA" != "$WANT_SHA" ]; then
      上游可能重发了这个 release：核对后跑 scripts/upstream-sync.sh --write 更新锁"
 fi
 say "哈希校验通过（安装包 $GOT_SHA）"
+# STARTED_FROM 必须在**写 installed.json 之前**就定下来：它要写进 source 字段。
+# 原来只在 darwin 分支赋值、在 release 分支末尾（写完之后）才赋值，于是 release 路径上
+# 第 128 行 `--arg from "$STARTED_FROM"` 触发 `set -u` 的 unbound variable，
+# install.sh 每次都在解包后当场退出 —— 后面所有分支（含 nohup 降级、注入壳、
+# install-mode.json、收尾打印）一次都没被执行过。
+STARTED_FROM="release"
 
 say "解包到 app/"
 tar xzf "$TMP/$PKG" -C app/ || die "解包失败（磁盘满？）：$TMP/$PKG"
@@ -124,7 +130,6 @@ jq -n --arg sha "$ACTUAL_SHA" --arg ver "$VERSION" --arg arch "$ARCH" \
       '{sha256:$sha, version:$ver, arch:$arch, source:$from, archiveSha256:$archive, verifiedAt:$at}' \
   > data/installed.json || die "写 data/installed.json 失败"
 say "已安装二进制哈希：$ACTUAL_SHA"
-STARTED_FROM="release"
 fi
 
 # ---------- 配置：上游 example + 策略补丁 ----------
