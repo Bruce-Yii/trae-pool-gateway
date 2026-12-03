@@ -620,7 +620,23 @@ class Handler(BaseHTTPRequestHandler):
             return body_bytes
 
     def _proxy(self, method):
-        length = int(self.headers.get("Content-Length") or 0)
+        # 非法 Content-Length（abc / 负数）不能直接 int()，否则异常逃出 handler，
+        # 进程可能被杀（2026-12-04 审计时实测，7865 因此挂掉）。
+        raw = self.headers.get("Content-Length")
+        try:
+            length = int(raw) if raw else 0
+        except (TypeError, ValueError):
+            length = -1
+        if length < 0:
+            msg = b'{"error":{"message":"invalid Content-Length"}}'
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(msg)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(msg)
+            self.close_connection = True
+            return
         if length > MAX_BODY:
             self.send_error(413)
             return

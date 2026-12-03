@@ -82,8 +82,39 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 安静模式：只在启动时打印
         pass
 
+    def _body_length(self):
+        """解析 Content-Length。非法值返回 None（调用方应回 400）。
+
+        2026-12-04：审计探针发 `Content-Length: abc` 和负数时，
+        这里直接 int() 抛 ValueError，异常逃出 do_GET，
+        整个进程被杀掉（7865 挂掉，模型请求 000）。必须保护。
+        """
+        raw = self.headers.get("Content-Length")
+        if not raw:
+            return 0
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            return None
+        if n < 0:
+            return None
+        return n
+
+    def _bad_length(self):
+        msg = b'{"error":{"message":"invalid Content-Length"}}'
+        self.send_response(400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(msg)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(msg)
+        self.close_connection = True
+
     def _relay(self, method):
-        length = int(self.headers.get("Content-Length") or 0)
+        length = self._body_length()
+        if length is None:
+            self._bad_length()
+            return
         if length > MAX_BODY:
             self.send_error(413)
             return
@@ -170,7 +201,10 @@ class Handler(BaseHTTPRequestHandler):
         为什么不能直接 _relay：7864 是上游原版面板，没有我们的补丁
         （积分→元、免登录、模型单价）。必须绕到 7866 才有这些。
         """
-        length = int(self.headers.get("Content-Length") or 0)
+        length = self._body_length()
+        if length is None:
+            self._bad_length()
+            return
         body = self.rfile.read(length) if length else b""
         headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
         headers["Content-Length"] = str(len(body))
