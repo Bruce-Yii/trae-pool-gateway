@@ -20,26 +20,26 @@
 8. **复用纪律是硬检查，不是口号**：`scripts/reuse-guard.sh` **十条规则** + `upstream.lock` 自校验，在 `install.sh`、pre-push、CI 三处阻断。**不允许为了让检查通过而改守卫本身**；确实要放宽某条，必须同时改 `docs/04-risk.md` 并说明为什么那不是偷懒。
 9. **任何"观测类"功能先问上游**：要加用量看板、告警、账号健康度之前，先确认上游面板/接口是否已有；有就指路，不实现。
 10. **改了守卫或策略必须重建锁**：`scripts/reuse-guard.sh` 或 `config/policy.jq` 任何改动后，跑 `./scripts/upstream-sync.sh --write` 生成新的 `upstream.lock` 并一起提交。锁的意义是让"悄悄放宽规则"这件事必须在 diff 里显形。
-11. **改 install/healthcheck 必须跑场景矩阵**：`bash tests/scenarios.sh`。只跑"顺利安装"一条路径等于没测——第一版就是这么把 8 个 bug 留给用户的。
+11. **改 install/healthcheck 必须跑场景矩阵**：`bash tests/scenarios.sh`。只跑"顺利安装"一条路径等于没测。
 
 12. **隐私模式必须开启**：所有企业号入池时 `PrivacyMode` 必须为 `true`。`batch-login.js` 登录后校验，关着直接拒绝入池（除非显式 `--allow-privacy-off`）；`pool-guard.sh` 会检查 auths 里的记录。
 
-13. **服务端改动的验收必须在 Windows 侧做**：WSL 里 `curl 127.0.0.1:7865` 返回 200 **不算通过**。DSH 跑在 Windows，请求经 `wslrelay` 转发，Windows 侧的连接状态才是用户看到的真实状态。
+13. **服务端改动的验收必须在 Windows 侧做**：WSL 里 `curl 127.0.0.1:7865` 返回 200 不算通过。
 
 ```powershell
-# 唯一合格的服务端验收
 foreach ($p in @(7864,7865,7866)) {
   (Invoke-WebRequest "http://127.0.0.1:$p/healthz" -TimeoutSec 8 -UseBasicParsing).StatusCode
 }
 ```
 
-两个服务端必须保持 `request_queue_size >= 256`、`daemon_threads=True`、`allow_reuse_address=True`（`ShimServer` / `PanelServer`）。Python 默认 backlog 是 **5**，DSH 的 SSE 长连接能把队列占满，症状是「WSL 内 200、Windows 侧全超时、换任何模型都一样」。
+两个服务端必须显式设 `request_queue_size >= 256`、`daemon_threads=True`、`allow_reuse_address=True`（`ShimServer` / `PanelServer`），不依赖默认值。
 
-**`wslrelay` 杀掉不会自愈**——不要 `Stop-Process wslrelay` 想「轻量重启」，只有 `wsl --shutdown` 能重建。代价是 WSL 里所有进程死掉，之后必须重跑 `start-all.sh`。
+- 症状「WSL 内 200、Windows 侧全超时、任意模型都一样」→ 查 backlog 和 wslrelay。
+- 不要 `Stop-Process wslrelay`（不自愈）。重建只能 `wsl --shutdown`，之后必须重跑 `start-all.sh`。
 
-14. **不在生产实例上跑攻击/压测探针**：审计、DoS 验证、并发测试一律打沙箱（`tests/scenarios.sh` 用 7899）。确实要在生产上验证，先说明「这会中断服务 N 秒」并等确认。这条是 2026-12-04 把 7865 打挂两次之后加的。
+14. **不在生产实例上跑攻击/压测探针**：审计、DoS 验证、并发测试一律打沙箱（`tests/scenarios.sh` 用 7899）。要在生产上验证，先说「会中断服务 N 秒」并等确认。
 
-15. **改共享 HTTP 解析代码要横向扫同类**：修 `Content-Length` 的 `ValueError` 时漏了 `OverflowError`，同一个文件两处、同一天复发。改这类代码必须 `grep` 全部读取点（`int(self.headers`、`rfile.read`）一次改完。
+15. **改共享 HTTP 解析代码要横向扫同类**：`grep` 全部读取点（`int(self.headers`、`rfile.read`）一次改完，不要只修报错的那一处。
 
 ## 本项目的坑
 
