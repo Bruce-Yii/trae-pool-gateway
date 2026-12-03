@@ -32,14 +32,14 @@ foreach ($p in @(7864,7865,7866)) {
 }
 ```
 
-两个服务端必须显式设 `request_queue_size >= 256`、`daemon_threads=True`、`allow_reuse_address=True`（`ShimServer` / `PanelServer`），不依赖默认值。
+两个服务端必须显式设 `request_queue_size >= 256`、`daemon_threads=True`、`allow_reuse_address=True`（`ShimServer` / `PanelServer`）。**不要依赖默认值**——Python 默认 backlog 只有 5，DSH 的 SSE 长连接几条就能把队列占满。
 
 - 症状「WSL 内 200、Windows 侧全超时、任意模型都一样」→ 查 backlog 和 wslrelay。
-- 不要 `Stop-Process wslrelay`（不自愈）。重建只能 `wsl --shutdown`，之后必须重跑 `start-all.sh`。
+- 不要 `Stop-Process wslrelay`（杀掉不会自愈）。重建只能 `wsl --shutdown`，代价是 WSL 里所有进程死掉，之后必须重跑 `start-all.sh`。
 
 14. **不在生产实例上跑攻击/压测探针**：审计、DoS 验证、并发测试一律打沙箱（`tests/scenarios.sh` 用 7899）。要在生产上验证，先说「会中断服务 N 秒」并等确认。
 
-15. **改共享 HTTP 解析代码要横向扫同类**：`grep` 全部读取点（`int(self.headers`、`rfile.read`）一次改完，不要只修报错的那一处。
+15. **改共享 HTTP 解析代码要横向扫同类**：`grep` 全部读取点（`int(self.headers`、`rfile.read`）一次改完，不要只修报错的那一处——同一处解析往往有多个异常类型（`ValueError` 修完还有 `OverflowError`），隔一个提交就会复发。
 
 ## 本项目的坑
 
