@@ -22,7 +22,7 @@
     "cooldown.soft_rate_max",
     "session_sticky.ttl"
   ],
-  "guardSha256": "80f7435730031edb2b08e10e0063ff227833c60e35fe3d1a3dc615e1c3b80719",
+  "guardSha256": "7c0310715272759bd0df2dafb587b8ccc6661c2bfb29687b196f25fdf39dc146",
   "policySha256": "18be4d59c64956c9431947f8a0d1d6c2f9be9084dc7d80cf49f9c44ee6f3bf29",
-  "generatedAt": "2026-12-02T18:13:53Z"
+  "generatedAt": "2026-12-03T16:02:52Z"
 }

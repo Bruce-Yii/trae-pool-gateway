@@ -111,7 +111,10 @@ else
 fi
 
 hdr "8. 外呼地址必须命中白名单"
-ALLOWED_HOSTS='^(raw\.githubusercontent\.com|github\.com|api\.github\.com|ghcr\.io|tailscale\.com|get\.docker\.com|127\.0\.0\.1|localhost|console\.enterprise\.trae\.cn|www\.apple\.com)$'
+# go.dev：下载 Go 工具链（scripts/build-patched.sh 从源码构建用）。
+# 论证见 docs/04-risk.md「为什么允许 go.dev」：上游二进制默认把失败请求的 token
+# 也算进台账（金额偏高 +24.6%），必须在源码层修，而修就要 Go 工具链。
+ALLOWED_HOSTS='^(raw\.githubusercontent\.com|github\.com|api\.github\.com|ghcr\.io|tailscale\.com|get\.docker\.com|127\.0\.0\.1|localhost|console\.enterprise\.trae\.cn|www\.apple\.com|go\.dev)$'
 urls="$(git grep -hoE 'https?://[A-Za-z0-9._:-]+' -- scripts config 2>/dev/null \
         | grep -v "^${SELF}" | sed -E 's#^https?://##' | cut -d: -f1 | cut -d/ -f1 | sort -u || true)"
 offenders="$(printf '%s\n' "$urls" | grep -vE "$ALLOWED_HOSTS" | grep -v '^$' || true)"
