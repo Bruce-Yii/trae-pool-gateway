@@ -4,7 +4,8 @@
   macOS launchd 服务（对应 Linux 的 deploy/trae-pool-gateway.service）
 
   __DIR__ / __USER__ 由 scripts/install.sh 替换。
-  KeepAlive=true 等价于 systemd 的 Restart=always；RunAtLoad 等价 enable --now。
+  KeepAlive=true 等价于 systemd 的 Restart=always；RunAtLoad 等价 systemctl enable 加 start。
+  注意：XML 注释里不能出现连续两个减号，否则 launchctl 拒绝解析整个 plist。
 -->
 <plist version="1.0">
 <dict>
