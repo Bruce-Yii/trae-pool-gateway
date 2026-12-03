@@ -152,6 +152,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._relay("POST")
 
+    def do_HEAD(self):
+        p = urlparse(self.path).path
+        if p.startswith("/panel") or p.startswith("/cost"):
+            self._forward_to_panel()
+            return
+        self._relay("HEAD")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _forward_to_panel(self):
         """面板相关请求转发给独立的面板代理进程（7866）。
 

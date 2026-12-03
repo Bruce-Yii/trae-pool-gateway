@@ -185,9 +185,135 @@ PANEL_PATCH = """
     if (t !== fixed) el.textContent = fixed;
   }
 
+  // ---- 彻底移除 credits/额度 体系（数据失效，留着只会误导）----
+  // 只保留：token 数、费用（token×官方单价）、缓存命中率
+  function purgeQuota() {
+    // 1) 隐藏「额度合计」统计卡（找 .k 文本是「额度合计」的父级 .stat）
+    var stats = document.querySelectorAll('.stat');
+    for (var i = 0; i < stats.length; i++) {
+      var st = stats[i];
+      var k = st.querySelector('.k');
+      if (k && k.textContent.trim() === '额度合计') {
+        st.style.display = 'none';
+      }
+    }
+    // 2) 隐藏「国际额度（美元）」卡片
+    var usdBox = document.getElementById('sCreditsUsdBox');
+    if (usdBox) {
+      var p = usdBox.closest('.stat') || usdBox.parentElement;
+      if (p) p.style.display = 'none';
+    }
+    // 3) 隐藏导航「额度构成」
+    var navs = document.querySelectorAll('.nav a');
+    for (var j = 0; j < navs.length; j++) {
+      var a = navs[j];
+      var t = (a.textContent || '').trim();
+      if (t === '额度构成' || t === '积分构成') {
+        a.style.display = 'none';
+      }
+    }
+    // 4) 隐藏「额度」列（th 与 td 用同一套列索引，避免错位）
+    // 只隐藏「额度」这一列；「实际花费(元)」是要保留的（那是 token 计费的真实金额）
+    var tables = document.querySelectorAll('table');
+    for (var ti = 0; ti < tables.length; ti++) {
+      var tb = tables[ti];
+      var headRow = tb.querySelector('tr');
+      if (!headRow) continue;
+      var ths = headRow.querySelectorAll('th');
+      var cols = [];
+      for (var h = 0; h < ths.length; h++) {
+        var ht = (ths[h].textContent || '').trim();
+        if (ht === '额度' || ht === '额度≈') {
+          cols.push(h);
+        }
+      }
+      if (!cols.length) continue;
+      for (var c = 0; c < cols.length; c++) {
+        ths[cols[c]].style.display = 'none';
+      }
+      var rows = tb.querySelectorAll('tbody tr');
+      for (var r = 0; r < rows.length; r++) {
+        var tds = rows[r].children;
+        for (var c2 = 0; c2 < cols.length; c2++) {
+          if (tds[cols[c2]]) tds[cols[c2]].style.display = 'none';
+        }
+      }
+    }
+    // 5) 隐藏「额度到期提醒」整块
+    // 容器 class 是 .box（不是 .card），h3 文本含「额度到期提醒」
+    var h3s = document.querySelectorAll('h3');
+    for (var m = 0; m < h3s.length; m++) {
+      var ht2 = (h3s[m].textContent || '');
+      if (ht2.indexOf('额度到期提醒') >= 0 || ht2.indexOf('到期提醒') >= 0) {
+        var box = h3s[m].closest('.box') || h3s[m].closest('.card') || h3s[m].parentElement;
+        if (box) box.style.display = 'none';
+      }
+    }
+    // 兜底：按表格特征找（表头含「该日到期」「日均需耗」）
+    var allTables = document.querySelectorAll('table');
+    for (var at = 0; at < allTables.length; at++) {
+      var atb = allTables[at];
+      var ah = atb.querySelector('tr');
+      if (!ah) continue;
+      var aht = ah.textContent || '';
+      if (aht.indexOf('该日到期') >= 0 || aht.indexOf('日均需耗') >= 0) {
+        var wrap = atb.closest('.box') || atb.closest('.tbl-wrap') || atb.parentElement;
+        if (wrap) wrap.style.display = 'none';
+      }
+    }
+    // 6) 隐藏「全部刷新额度」按钮（credits 刷不新，点了没用）
+    var btn = document.getElementById('btnBalanceAll');
+    if (btn) btn.style.display = 'none';
+    // 7) 账号卡的剩余/总额（credCell 输出的 td.cred）→ 隐藏整列
+    var credTds = document.querySelectorAll('td.cred');
+    for (var q = 0; q < credTds.length; q++) {
+      credTds[q].style.display = 'none';
+    }
+    var credThs = document.querySelectorAll('th.cred, th[data-col="cred"]');
+    for (var w2 = 0; w2 < credThs.length; w2++) {
+      credThs[w2].style.display = 'none';
+    }
+  }
+
+  // ---- 账号池页顶部插入「已花费用」卡（不用翻到用量页）----
+  function injectCostCard() {
+    var stats = document.querySelector('#view-accounts .stats');
+    if (!stats) return;
+    if (document.getElementById('pgwCostCard')) return;   // 已插入
+
+    var card = document.createElement('div');
+    card.className = 'stat';
+    card.id = 'pgwCostCard';
+    card.innerHTML = '<div class="v c-warn" id="pgwCostVal">…</div>' +
+                     '<div class="k">已花费用（元）</div>';
+    stats.appendChild(card);
+
+    // 拉真实费用
+    try {
+      var key = localStorage.getItem('tw2a_key') || '';
+      fetch('/panel/api/usage', { headers: { 'Authorization': 'Bearer ' + key } })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var v = (d.totals || {}).credits;
+          var el = document.getElementById('pgwCostVal');
+          if (el && v != null) {
+            el.textContent = '\u00a5' + Number(v).toFixed(2);
+            el.title = 'token × 官方单价（活动 5 折）';
+          }
+        })
+        .catch(function () {});
+    } catch (e) {}
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     fixLabels();
     fixSum();
+    purgeQuota();
+    injectCostCard();
+    setInterval(function () {
+      purgeQuota();
+      injectCostCard();
+    }, 1500);
     setInterval(fixSum, 800);
     // sCredits 被上游异步重写：直接盯这个节点，任何变化立刻修正
     var sumEl = document.getElementById('sCredits');
