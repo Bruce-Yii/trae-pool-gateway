@@ -36,3 +36,20 @@
 ## 文档口径
 
 风险相关的结论要写"依据"（哪个 issue / 哪条 PR / 哪次实测），不要写"一般来说""建议"。这个项目里所有设计决定都是被具体故障打出来的。
+
+<!-- collab-ledger:begin -->
+## 项目协作台账
+
+开工先读 `docs/WORK-LEDGER.md` 的当前共识、最近记录和未闭环纠偏，并加载 `agent-collab-ledger` Skill 读取公共规则；若宿主无法发现该 Skill，再读 `projects/agent-collab-ledger/docs/GLOBAL-COLLAB-RULES.md`。重要决定、用户重要原文、实质推进或失败、犯错纠偏、旧结论推翻及交接，当轮主动更新，无需用户提醒；普通问答不灌水。真实状态须带依据与未验证边界。
+
+台账**不复制** `PROJECT.md` / `PROBLEMS.md` / `TODO.md` / `REFLECTIONS.md` 的内容，只登记职责与补缺口：
+
+| 文件 | 负责什么 |
+|---|---|
+| `docs/WORK-LEDGER.md` | 当前共识 / 用户原文 / 错题闭环状态 |
+| `docs/PROJECT.md` | 项目在做什么、卡在哪、要做成什么样 |
+| `docs/PROBLEMS.md` | 项目缺陷（全部实测） |
+| `docs/TODO.md` | 待办优先级 |
+| `docs/REFLECTIONS.md` | Agent 错误模式（完整 20 条） |
+<!-- collab-ledger:end -->
+

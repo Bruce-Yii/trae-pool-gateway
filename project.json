@@ -6,7 +6,7 @@
   "status": "active",
   "summary": "自用级 Trae CN 小号池网关：10 号上限、家宽小主机常开、Tailscale 内网接入、风控止损策略与运维脚本",
   "createdAt": "2026-12-02 13:14:06",
-  "updatedAt": "2026-12-02 13:20:00",
+  "updatedAt": "2026-12-04 04:15:00",
   "layout": [
     "docs",
     "docs\\decisions",
@@ -18,11 +18,36 @@
     "tests"
   ],
   "entrypoints": {
-    "build": "docker compose build",
+    "build": "bash scripts/install.sh",
     "test": "scripts/pool-guard.sh",
     "run": "scripts/install.sh"
   },
   "git": {
     "initialized": true
+  },
+  "notes": {
+    "collaborationLedger": {
+      "path": "docs/WORK-LEDGER.md",
+      "adoptedAt": "2026-12-04",
+      "mode": "existing-authority",
+      "relatedAuthorities": {
+        "PROJECT.md": "项目定位：在做什么、卡在哪、要做成什么样",
+        "PROBLEMS.md": "项目缺陷清单（全部实测）",
+        "TODO.md": "待办优先级",
+        "REFLECTIONS.md": "Agent 错误模式（完整 20 条）"
+      },
+      "note": "WORK-LEDGER 登记职责与当前共识，不复制上述文件内容"
+    },
+    "sessionMaterial": {
+      "sessionId": "session-192dbe39-ee3c-4454-8cfb-821508294775",
+      "path": "work/session-192dbe39/",
+      "span": "2026-12-02 12:14 → 2026-12-03 23:36（约 35 小时）",
+      "files": [
+        "timeline.md",
+        "transcript.txt",
+        "corrections.md"
+      ],
+      "note": "gitignored；审计子代理的输入材料"
+    }
   }
 }
