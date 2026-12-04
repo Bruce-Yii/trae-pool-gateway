@@ -251,6 +251,27 @@ else
       bad "锁里既没有 sourceBuild.builtSha256 也没有 data/installed.json —— 无法证明二进制来源"
     fi
   fi
+
+  # 9b. patchScriptSha256 必须与磁盘上的 build-patched.sh 一致。
+  #
+  # 为什么单列一条：AGENTS.md 第 6 条①要求锁里记录这个字段，但原来**没有任何地方
+  # 核对它**（2026-12-05 由子代理发现：锁里 afcb7069，实际 a3d4f221，守卫全绿）。
+  # 后果：补丁脚本被改过、锁没重建，二进制和「锁声称的补丁集」已经脱节，
+  # 而规则 9 只比二进制哈希 —— 重建二进制时顺手更新 builtSha256 就又能过。
+  # 这条让「改了补丁脚本但没重建锁」当场显形。
+  want_ps="$(sed -n 's/.*"patchScriptSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
+  if [ ! -f scripts/build-patched.sh ]; then
+    warn "没有 scripts/build-patched.sh，跳过补丁脚本哈希核对"
+  elif [ -z "$want_ps" ]; then
+    warn "锁里没有 sourceBuild.patchScriptSha256（老锁），跳过核对"
+  else
+    got_ps="$(file_sha scripts/build-patched.sh)"
+    if [ "$want_ps" = "$got_ps" ]; then
+      ok "补丁脚本哈希与锁一致"
+    else
+      bad "scripts/build-patched.sh 与 upstream.lock 不一致（锁=${want_ps:0:16}… 实际=${got_ps:0:16}…）—— 改了补丁脚本必须跑 scripts/upstream-sync.sh --write 重建锁"
+    fi
+  fi
 fi
 
 hdr "10. 守卫与策略未被静默改动"

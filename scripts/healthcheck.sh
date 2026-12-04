@@ -8,12 +8,35 @@
 #   2. 池子没超限（策略层）
 #   3. 策略没被改坏
 #
+# 用法：bash scripts/healthcheck.sh [--models]
+#   --models  额外跑「模型身份自检」（scripts/model-identity-check.py）
+#             **默认不跑**：它发的是真实请求，会扣额度。
+#             只测 config.json 里 model_suspects 列的已知可疑模型，
+#             不是全部 48 个 —— 那是 48 次真实调用。
+#
 # 退出码：0 正常 / 1 有问题
 set -uo pipefail
 SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
 cd "$(dirname "$0")/.." || exit 2
 PORT="${TW2API_PORT:-7864}"
 # 2026-12-04：7865/7866 已废弃，只剩 7864 一个端口。
+
+# 自检开关：只有显式 --models 才跑。**不接受**环境变量隐式打开——
+# 这个脚本会被 install.sh / pre-push / cron 调用，隐式打开等于"日常自检偷偷花钱"。
+CHECK_MODELS=0
+for arg in "$@"; do
+  case "$arg" in
+    --models) CHECK_MODELS=1 ;;
+    -h|--help)
+      # 只打到「退出码」那一行为止：原来写死 `2,18p`，脚本头一改就把
+      # `set -uo pipefail` 也打出来当"帮助"了。按内容截断，行号变了也不会错。
+      awk 'NR==1{next} /^set -/{exit} {sub(/^# ?/, ""); print}' "$0"
+      exit 0 ;;
+    *)
+      printf '未知参数：%s（只支持 --models）\n' "$arg" >&2
+      exit 2 ;;
+  esac
+done
 
 FAIL=0
 ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
@@ -112,8 +135,12 @@ fi
 hdr "号池规模（策略层）"
 if [ -d auths ]; then
   n="$(find auths -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
-  MAX="${TRAE_POOL_MAX:-12}"
-  SOFT="${TRAE_POOL_SOFT:-10}"
+  # 默认值必须和 pool-guard.sh 一致，否则日常自检会永远红着。
+  # 2026-12-05 实测：pool-guard 已改成 20/20（docs/04-risk.md 有论证），
+  # 这里还是 12/10 → 20 个号时报「超过硬上限」，而 pool-guard 报「通过」，
+  # 两个脚本对同一件事给出相反结论，人只会信那个不吓人的，等于把告警关掉。
+  MAX="${TRAE_POOL_MAX:-20}"
+  SOFT="${TRAE_POOL_SOFT:-20}"
   if [ "$n" -eq 0 ]; then
     warn "池子是空的（正常：刚装完还没加号；按 docs/03-accounts.md 一个一个加）"
   elif [ "$n" -gt "$MAX" ]; then
@@ -162,6 +189,56 @@ fi
 
 echo
 warn "账号/模型/用量/风控码 → 看上游面板 http://127.0.0.1:7864/panel/ ，本脚本不代劳"
+
+# 模型身份自检（可选，--models 才跑）
+#
+# 为什么默认不跑：它发**真实请求**，扣额度。日常自检必须是免费的，
+# 否则"跑一下自检"就成了要犹豫的事，最后没人跑。
+#
+# 为什么只测可疑模型：全部 48 个模型 × 1 次 = 48 次真实调用，约 0.05 元。
+# 而这条检查的目的只有一个 —— 确认**已知可疑**的那几个还在不在错路由。
+# 全量自检是 scripts/model-identity-check.py 手动做的事，不是日常自检该做的。
+if [ "$CHECK_MODELS" -eq 1 ]; then
+  hdr "模型身份自检（--models）"
+  if [ ! -f scripts/model-identity-check.py ]; then
+    warn "没有 scripts/model-identity-check.py，跳过"
+  elif ! command -v python3 >/dev/null 2>&1; then
+    warn "没有 python3，跳过模型身份自检"
+  else
+    # 目标来自 config.json 的 model_suspects（策略层字段，见 config/policy.jq）。
+    # 这里**不写死**模型名：清单改了配置就生效，不用回来改脚本。
+    ms="$(jq -r 'if .model_suspects == null then "" else (.model_suspects | keys | join(",")) end' config/config.json 2>/dev/null)"
+    if [ -z "$ms" ]; then
+      warn "config.json 里没有 model_suspects（跑 scripts/apply-policy.sh 补回），跳过"
+    else
+      # 补 cn: 前缀：配置里写的是裸名（glm-5.4），接口要的是 cn:glm-5.4。
+      # 只测基名不测 -max：-max 与基名同路由（实测 glm-5.4-max 同样答豆包），
+      # 多测一个变体只是多花一次钱。
+      list=""
+      for m in $(printf '%s' "$ms" | tr ',' ' '); do
+        list="${list:+$list,}cn:$m"
+      done
+      info="测 $list（每个 1 次，会扣额度）"
+      printf '  \033[1;33m…\033[0m %s\n' "$info"
+      # 退出码语义（与 model-identity-check.py 一致）：
+      #   0 = 全部匹配   1 = 有不匹配/请求失败   2 = 用法或环境错误
+      # 三种都只报 warn 不进 FAIL：**可疑模型错路由不是"服务坏了"**。
+      # 服务本身健康、只是某个模型名不可信，混进 FAIL 会让"全部通过"失去意义。
+      if out="$(python3 scripts/model-identity-check.py --models "$list" 2>&1)"; then
+        printf '%s\n' "$out" | sed 's/^/    /'
+        ok "可疑模型身份自检：无新增不匹配"
+      else
+        rc=$?
+        printf '%s\n' "$out" | sed 's/^/    /'
+        if [ "$rc" -eq 2 ]; then
+          warn "模型身份自检跑不起来（rc=2，多半是服务不通或 api_key 不对）"
+        else
+          warn "模型身份自检发现不匹配（rc=$rc）—— 已知结论见 config.json 的 model_suspects"
+        fi
+      fi
+    fi
+  fi
+fi
 
 echo
 if [ "$FAIL" -eq 0 ]; then

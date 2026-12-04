@@ -256,7 +256,11 @@ mkdir -p "$SB7/auths"
 # 夹具要带上 privacyMode=true —— pool-guard 现在把「缺失」判 bad 而不是 warn
 # （缺失无法证明隐私模式开着，比照关掉处理）。旧夹具只有 userId，
 # 2026-12-04 收紧校验后 S7 因此失败，属于夹具没跟上语义变化。
-printf '{"account":{"uid":"demo","privacyMode":true},"userId":"demo"}\n' > "$SB7/auths/demo.json"
+# 同理 2026-12-05 加了「nickname/email 非空」检查（AGENTS.md 第 18 条），
+# 夹具缺这两个字段会让 install.sh 的 pool-guard 判红、拒绝启动 —— 实测 HEAD 上
+# 就已失败（不是本次改动引入）。夹具补上，因为这条用例测的是「重装是否清号」，
+# 不是「字段缺失是否被拦」。
+printf '{"account":{"uid":"demo","privacyMode":true,"nickname":"demo","email":"demo@example.com"},"userId":"demo"}\n' > "$SB7/auths/demo.json"
 ( cd "$SB7" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh ) > "$SB7/install.log" 2>&1; rc=$?; out="$(cat "$SB7/install.log" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -f "$SB7/auths/demo.json" ]; then
   ok "重装保留 auths/"

@@ -41,6 +41,24 @@
 它能对上的是：**同一账号、同一小时内**，网关台账与官方 xlsx 逐字节相等
 （2026-12-04 实测，见 work/bill-refactor/probe_hourly.py）。
 
+── 请求模型名 ≠ TRAE 实际跑的模型（2026-12-05）─────────────────────────
+**价表按 TRAE 账单名收价，不按请求名。** 两者不一定同一个名字。
+
+实测：TRAE 服务端把 `glm-5.4` 路由到 **Doubao-Seed-Evolving**（豆包）。
+  问「你是什么模型？」：cn:glm-5.4 答「豆包」；glm-5.3 答「GLM」；DeepSeek 答「DeepSeek」
+  26 号账号官方账单：197 条记在 Doubao-Seed-Evolving 名下 ¥32.6419
+  同时间窗网关日志：196 条 glm-5.4-max 请求，token 逐条相等（195/196，时间差 0-1 秒）
+  金额：官方 ¥32.6419 = 豆包价 ¥32.6385（按 GLM 价则是 ¥52.05，差 60%）
+
+所以 `GLM-5.4` 这条价用的是**豆包价 6/30/1.2**，官方文档的 8/28/2 是名义价、
+从未实际生效（按它算面板 ¥279.05，账单只有 ¥172 量级）。
+
+映射表：`BILL_MODEL_MAP`（请求名 → 账单名）。只有实测确认错路由的模型才进去；
+其余模型返回 None = 按请求名计费，这是正常情况不是错误。
+
+依据：AGENTS.md 第 19 条「模型名 ≠ 实际跑的模型」，
+     docs/PROBLEMS-2026-12-05.md P-01。
+
 用法：
   python3 scripts/cost_report.py                    # 终端表格
   python3 scripts/cost_report.py --html out.html    # 静态 HTML
@@ -80,7 +98,18 @@ PRICE = {
     "Step-5": (7, 20, 0.7),
     "Step-5-Preview": (7, 20, 0.35),
     # ── GLM ──
-    "GLM-5.4": (8, 28, 2),
+    # GLM-5.4 用**豆包价** 6/30/1.2，不是官方文档的 8/28/2。
+    #
+    # 依据（2026-12-05 实测，见 docs/PROBLEMS-2026-12-05.md P-01）：
+    #   TRAE 服务端把 `glm-5.4` 路由到 **Doubao-Seed-Evolving**（问模型「你是什么模型」→
+    #   答「豆包」，而 glm-5.3 答「GLM」、DeepSeek-V4.1-Flash-1017 答「DeepSeek」）。
+    #   26 号账号官方账单：197 条记在 `Doubao-Seed-Evolving` 名下 ¥32.6419；同时间窗网关
+    #   196 条 `glm-5.4-max` 请求 token 逐条相等（195/196 匹配，时间差 0-1 秒）。
+    #   金额验证：官方 ¥32.6419 = 按豆包价算的 ¥32.6385；按 GLM 价算则是 ¥52.05。
+    # 所以官方文档的 8/28/2 是**名义价，从未实际生效**：按它算面板 ¥279.05，
+    # 官方账单只有 ¥172 量级。价表必须按 TRAE 实际计费价，否则金额对不上账单。
+    # 请求名 → 账单名的映射见下方 BILL_MODEL_MAP。
+    "GLM-5.4": (6, 30, 1.2),
     "GLM-5.3-FlashX": (2, 7, 0.57),
     "GLM-5.3-Flash": (0.8, 2.8, 0.23),
     "GLM-5.3": (8, 28, 2),
@@ -106,6 +135,26 @@ PRICE = {
     "DeepSeek-V4-Pro": (9, 27, 0.3),
 }
 
+# ── 请求模型名 → TRAE 官方账单名 ───────────────────────────────────────
+#
+# 为什么需要这张表：**请求的模型名不等于 TRAE 实际跑的模型**（AGENTS.md 第 19 条）。
+# 网关返回的 `model: glm-5.4-max` 只是回显请求，TRAE 账单里记的是它自己解析出的模型名。
+# 价表按「账单名」收价，所以这两个名字必须能对上，否则金额永远对不上账单。
+#
+# key = 归一化后的请求模型名（小写，去 cn:/intl: 前缀、去 -max 后缀），
+# value = (TRAE 账单里的模型名, 依据)
+BILL_MODEL_MAP = {
+    # 2026-12-05 实测。三条独立证据：
+    #   ① 问模型「你是什么模型？」→ cn:glm-5.4 答「豆包」（glm-5.3 答「GLM」、
+    #      DeepSeek-V4.1-Flash-1017 答「DeepSeek」，对照组正常）
+    #   ② 26 号账号官方账单：197 条记在 Doubao-Seed-Evolving 名下 ¥32.6419
+    #   ③ 同时间窗网关日志 196 条 glm-5.4-max 请求，token 逐条相等（195/196 匹配，时间差 0-1 秒）
+    # 金额验证：官方 ¥32.6419 ≈ 按豆包价 ¥32.6385；按 GLM 价 ¥52.05（差 60%）。
+    # 另：glm-5.4 是 48 个模型里唯一缺 capability / max_output_tokens /
+    #     reasoning_effort_config 的（元数据残缺 = 半成品）。
+    "glm-5.4": ("Doubao-Seed-Evolving", "2026-12-05 实测（身份自检 + 官方账单 + token 逐条匹配）"),
+}
+
 # 官方限时活动折扣的实现方式：逐项 token 四舍五入折半（不是最后乘 0.5）。
 # 依据见模块 docstring。这个常量只用于文档与自检，不参与计算。
 CAMPAIGN_DISCOUNT = 0.5
@@ -118,10 +167,42 @@ SEAT_QUOTA_YUAN = 40.0
 
 
 # ── 查价 ──────────────────────────────────────────────────────────────
+def norm_model(model):
+    """模型名归一化：去空白、去域前缀（cn:/intl:）、去 __dev 后缀。
+
+    只做**字符串层面**的归一，不查表——查表在 price_of / bill_model_of 里。
+    **不剥 -max**：Qwen4-Max 本身就以 -Max 结尾（剥了会查不到价），
+    -max 的处理留给各自的查表逻辑（price_of 第 3 步 / bill_model_of 里显式剥）。
+    """
+    name = str(model or "").strip()
+    for prefix in ("cn:", "CN:", "intl:", "Intl:"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    name = name.replace("__dev", "")
+    return name
+
+
+def bill_model_of(model):
+    """请求模型名 → TRAE 官方账单名；没有已知错路由时返回 None。
+
+    只有**实测确认「TRAE 实际跑的不是这个名字」**的模型才在 BILL_MODEL_MAP 里。
+    返回 None 表示「按请求名计费」，这是绝大多数模型的正常情况，不是错误。
+    """
+    low = norm_model(model).lower()
+    # -max 变体与基础版同路由（实测 glm-5.4-max 同样答豆包），剥掉再查。
+    if low.endswith("-max"):
+        base = low[: -len("-max")]
+        if base in BILL_MODEL_MAP:
+            return BILL_MODEL_MAP[base][0]
+    hit = BILL_MODEL_MAP.get(low)
+    return hit[0] if hit else None
+
+
 def price_of(model):
     """模型名归一化后查官方单价，找不到返回 None。
 
     归一化顺序（顺序很重要，见下方注释）：
+      0. 先在 BILL_MODEL_MAP 里换成 TRAE 账单名（错路由的模型按账单名收价）
       1. 去空白、去 cn:/intl: 等域前缀、去 __dev 后缀
       2. **先精确匹配**（大小写敏感，再大小写不敏感）
       3. 再试「剥 -max」（仅当剥掉后的基名在表内）
@@ -136,11 +217,16 @@ def price_of(model):
       旧实现先做前缀匹配，导致未上架的 DeepSeek-V4.1-Flash-1017-turbo
       被 DeepSeek-V4.1-Flash-1017 命中，拿错单价。
     """
-    name = str(model or "").strip()
-    for prefix in ("cn:", "CN:", "intl:", "Intl:"):
-        if name.startswith(prefix):
-            name = name[len(prefix):]
-    name = name.replace("__dev", "")
+    # 0) 错路由的模型按 TRAE 账单名查价（glm-5.4 → Doubao-Seed-Evolving）。
+    #    两条路现在得出同一个数（6/30/1.2），但走账单名能保证「改了账单价就自动跟着变」，
+    #    不会出现「价表改了、映射没改」的静默分叉。
+    billed = bill_model_of(model)
+    if billed:
+        b = PRICE.get(billed)
+        if b is not None:
+            return b
+
+    name = norm_model(model)
 
     # 2) 精确匹配
     if name in PRICE:
@@ -183,7 +269,15 @@ def price_of(model):
 
 
 def price_key(model):
-    """返回命中的价目表键名（排障用：看清到底用了哪条价）。"""
+    """返回命中的价目表键名（排障用：看清到底用了哪条价）。
+
+    错路由的模型（BILL_MODEL_MAP 里有的）直接返回**账单名**，不返回「第一个价格相同的键」。
+    原因：glm-5.4 改成豆包价后与 Doubao-Seed-Evolving 同价（6/30/1.2），按值反查会
+    命中字典里排在前面的豆包条目 —— 虽然这次答案恰好对，但那只是巧合，不是逻辑。
+    """
+    billed = bill_model_of(model)
+    if billed:
+        return billed
     p = price_of(model)
     if p is None:
         return None
@@ -653,6 +747,23 @@ def verify():
     print("   缓存 > 输入 → 夹到输入 ✓")
     assert cost_of("DeepSeek-V4.1-Flash", 1000, 0, -5) == cost_of("DeepSeek-V4.1-Flash", 1000, 0, 0)
     print("   负数缓存   → 按 0 ✓")
+
+    # 6) 错路由映射：glm-5.4 必须按豆包价算，且与 pricing.go 一致
+    print()
+    print("⑥ 错路由映射（glm-5.4 → Doubao-Seed-Evolving，2026-12-05 实测）")
+    assert PRICE["GLM-5.4"] == PRICE["Doubao-Seed-Evolving"], (
+        "GLM-5.4 必须与 Doubao-Seed-Evolving 同价：%s != %s"
+        % (PRICE["GLM-5.4"], PRICE["Doubao-Seed-Evolving"]))
+    for name in ("glm-5.4", "cn:glm-5.4", "glm-5.4-max", "cn:glm-5.4-max", "GLM-5.4", "glm-5.4__dev"):
+        assert bill_model_of(name) == "Doubao-Seed-Evolving", "映射错：%s → %s" % (name, bill_model_of(name))
+        assert price_of(name) == (6, 30, 1.2), "查价错：%s → %s" % (name, price_of(name))
+        assert price_key(name) == "Doubao-Seed-Evolving", "price_key 错：%s → %s" % (name, price_key(name))
+    print("   glm-5.4 / cn:glm-5.4 / glm-5.4-max / GLM-5.4__dev")
+    print("     → 账单名 Doubao-Seed-Evolving，单价 6/30/1.2 ✓")
+    # 对照组：glm-5.3 路由正常，不许被映射带走
+    assert bill_model_of("glm-5.3") is None, "glm-5.3 路由正常，不该有映射"
+    assert price_of("glm-5.3") == (8, 28, 2), "glm-5.3 仍是 GLM 价"
+    print("   glm-5.3 → 无映射，单价 8/28/2 ✓（对照组：它答「GLM」，路由正常）")
 
     print()
     print("=" * 76)

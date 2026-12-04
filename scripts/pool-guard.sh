@@ -161,6 +161,56 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   fi
 fi
 
+# 9. 可疑模型：已知不可靠，但网关拦不住 → warn（不是 bad）
+#
+# 为什么是 warn 而不是 bad：**这条策略在网关侧无法执行**。
+#   glm-5.4 的错路由发生在 TRAE 服务端（config_name 四种组合、四个 function 面全试过，
+#   全答豆包），改网关参数绕不过去。判 bad 等于让 pool-guard 永远红着 ——
+#   一个永远红的守卫和没有守卫一样：真出别的问题时没人再看得见。
+#   warn 的正确语义是「这东西还能被调到，调用它要自己知道」。
+#
+# 关于「models 白名单」：**本项目没有这个字段**。
+#   app/tw2api 的 Config 结构体（work/upstream-src/cmd/server/config.go）里没有 models /
+#   allow_models 之类的键，模型可用性完全由 TRAE 官方返回的列表决定。
+#   所以这里**不能**去查一个不存在的白名单 —— 那会写成「永远通过」的假检查。
+#   能查的只有两件真事：
+#     ① model_suspects 记录本身是否完整（面板保存配置会把整段丢掉，见 policy.jq 注释）
+#     ② 若有上游模型目录快照（work/model-catalog.json，由 model-identity-check.py 落盘），
+#        该模型是否仍在其中 = 客户端还能不能选到它
+suspects="$(jq -r 'if .model_suspects == null then "__MISSING__" else (.model_suspects | keys | join(",")) end' config/config.json 2>/dev/null)"
+if [ "$suspects" = "__MISSING__" ]; then
+  # 缺失是**配置漂移**，不是「没有可疑模型」。面板保存一次配置就会抹掉它，
+  # 所以这里报 warn 而不是静默通过 —— 否则「清单丢了」和「清单是空的」看起来一样。
+  warn "config.json 里没有 model_suspects（面板保存配置会丢掉它）—— 跑 scripts/apply-policy.sh 补回"
+else
+  for m in $(printf '%s' "$suspects" | tr ',' ' '); do
+    actual="$(jq -r --arg m "$m" '.model_suspects[$m].actual // "" | tostring' config/config.json)"
+    reason="$(jq -r --arg m "$m" '.model_suspects[$m].reason // "" | tostring' config/config.json)"
+    det="$(jq -r --arg m "$m" '.model_suspects[$m].detected_at // "" | tostring' config/config.json)"
+    # reason 空 = 只有结论没有依据。本项目的规矩是结论必须带依据（AGENTS.md「文档口径」）。
+    if [ -z "$reason" ]; then
+      bad "可疑模型 $m 没有 reason —— 结论必须带依据，否则别人没法复核"
+      continue
+    fi
+    warn "$m 已知不可靠，仍可被调用（detected_at=${det:-未记}，actual=${actual:-未记}）：$reason"
+  done
+fi
+
+# 9b. 上游模型目录快照对照（有快照才查；没有就明说没查，不假装查过）
+if [ "$suspects" != "__MISSING__" ] && [ -f work/model-catalog.json ]; then
+  for m in $(printf '%s' "$suspects" | tr ',' ' '); do
+    # 目录里的 id 形如 cn:glm-5.4 / cn:glm-5.4-max，剥地区前缀后按基名或 -max 变体匹配
+    hit="$(jq -r --arg m "$m" '
+      [.data[]?.id // empty
+       | ltrimstr("cn:") | ltrimstr("intl:")
+       | select(. == $m or . == ($m + "-max"))]
+      | join(", ")' work/model-catalog.json 2>/dev/null)"
+    if [ -n "$hit" ]; then
+      warn "模型目录快照里仍有 $m（$hit）—— 客户端还能选到它"
+    fi
+  done
+fi
+
 echo
 [ "$FAIL" -eq 0 ] && printf '\033[1;32m策略通过\033[0m\n' || printf '\033[1;31m策略不通过\033[0m\n'
 exit "$FAIL"

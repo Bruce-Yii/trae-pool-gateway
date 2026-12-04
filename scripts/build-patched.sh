@@ -155,7 +155,13 @@ var officialPricesCNY = map[string][3]float64{
 	"doubao-seed-code": {1.2, 8, 0},
 	"step-5":           {7, 20, 0.7},
 	"step-5-preview":   {7, 20, 0.35},
-	"glm-5.4":          {8, 28, 2},
+	// GLM-5.4 用**豆包价** 6/30/1.2，不是官方文档的 8/28/2。
+	//
+	// TRAE 服务端把 `glm-5.4` 路由到 Doubao-Seed-Evolving，账单也按豆包价记
+	// （2026-12-05 实测：身份自检答「豆包」+ 官方账单 197 条 ¥32.6419 + token 逐条匹配）。
+	// 官方文档的 8/28/2 是**名义价，从未实际生效**——按它算 ¥279.05，账单只有 ¥172 量级。
+	// 映射见下方 billModelAliasCNY；依据 docs/PROBLEMS-2026-12-05.md P-01。
+	"glm-5.4":          {6, 30, 1.2},
 	"glm-5.3-flashx":   {2, 7, 0.57},
 	"glm-5.3-flash":    {0.8, 2.8, 0.23},
 	"glm-5.3":          {8, 28, 2},
@@ -177,6 +183,40 @@ var officialPricesCNY = map[string][3]float64{
 	"deepseek-v4-pro":          {9, 27, 0.3},
 	// 官方「DeepSeek-V4-Pro 正式版」在上游 id 里是 -official 后缀。
 	"deepseek-v4-pro-official": {9, 27, 0.3},
+}
+
+// billModelAliasCNY 请求模型名 → TRAE 官方账单名。
+//
+// 为什么需要：**请求的模型名不等于 TRAE 实际跑的模型**（AGENTS.md 第 19 条）。
+// 网关返回的 `model: glm-5.4-max` 只是回显请求，TRAE 账单里记的是它自己解析出的名字。
+// 价表按账单名收价，所以两个名字必须能对上，否则金额永远对不上账单。
+//
+// key/value 都是 modelKey 归一后的形态（小写、去 cn: 前缀、去 -max 后缀）。
+// 只有**实测确认错路由**的模型才进这张表；不在表里 = 按请求名计费，这是正常情况。
+var billModelAliasCNY = map[string]string{
+	// 2026-12-05 实测，三条独立证据：
+	//   ① 问模型「你是什么模型？」→ cn:glm-5.4 答「豆包」
+	//      （对照组 glm-5.3 答「GLM」、DeepSeek-V4.1-Flash-1017 答「DeepSeek」）
+	//   ② 26 号账号官方账单：197 条记在 Doubao-Seed-Evolving 名下 ¥32.6419
+	//   ③ 同时间窗网关日志 196 条 glm-5.4-max 请求，token 逐条相等
+	//      （195/196 匹配，时间差 0-1 秒）
+	// 金额验证：官方 ¥32.6419 ≈ 按豆包价 ¥32.6385；按 GLM 价则是 ¥52.05（差 60%）。
+	// 另：glm-5.4 是 48 个模型里唯一缺 capability / max_output_tokens /
+	//     reasoning_effort_config 的（元数据残缺 = 半成品）。
+	//
+	// 所以官方文档的 GLM-5.4 8/28/2 是**名义价，从未实际生效**。
+	// 依据：docs/PROBLEMS-2026-12-05.md P-01；AGENTS.md 第 19 条。
+	"glm-5.4": "doubao-seed-evolving",
+}
+
+// billModelKey 把请求模型名换成 TRAE 账单名（用于查价）。
+// 不在映射表里就原样返回 —— 绝大多数模型走这条路，不是异常。
+func billModelKey(model string) string {
+	key := modelKey(model)
+	if alias, ok := billModelAliasCNY[key]; ok {
+		return alias
+	}
+	return key
 }
 
 // campaignDiscount 官方限时活动折扣：套餐内用量 5 折。
@@ -217,7 +257,9 @@ const campaignDiscount = 0.5
 // 返回 false 的两种情况：模型未收录、prompt < 0。展示层据此显示「—」
 // （= 没有可计价的调用，不是花了 0 元）。
 func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {
-	key := modelKey(model)
+	// 查价前先换成 TRAE 账单名：错路由的模型（glm-5.4）必须按实际跑的模型收价，
+	// 否则算出的金额永远对不上官方账单（AGENTS.md 第 19 条）。
+	key := billModelKey(model)
 	entry, ok := officialPricesCNY[key]
 	if !ok || prompt < 0 {
 		return 0, false
@@ -612,9 +654,11 @@ sub("internal/panel/panel.go", '''	writeJSON(w, http.StatusOK, map[string]any{"o
 sub("internal/usage/pricing.go", '''func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {''',
     '''// OfficialPriceCNY 查官方刊例价（元/百万 token）：输入、输出、缓存命中。
 // 给面板「单价」列用。未收录返回 false —— 调用方必须显示 —，不许当 0。
-// 与 EstimateYuan 共用 officialPricesCNY，保证「显示的单价」和「算出的金额」同源。
+// 与 EstimateYuan 共用 officialPricesCNY + billModelKey，保证「显示的单价」和
+// 「算出的金额」同源：glm-5.4 的单价列也显示豆包价 6/30/1.2，不会出现
+// 「单价显示 8/28/2 但已花按 6/30/1.2 算」的自相矛盾。
 func OfficialPriceCNY(model string) ([3]float64, bool) {
-	entry, ok := officialPricesCNY[modelKey(model)]
+	entry, ok := officialPricesCNY[billModelKey(model)]
 	return entry, ok
 }
 
@@ -1691,6 +1735,63 @@ sub("internal/panel/app.js", '''esc(a.nickname || a.uid)''',
 sub("internal/panel/app.js", '''rows.push({ name: a.nickname || a.uid, uid: a.uid, remain, due, exp, days });''',
     '''rows.push({ name: accName(a), uid: a.uid, remain, due, exp, days });''', "R33f 到期表用 accName")
 
+
+# ═════════ ⑫ 模型页标注「实际跑的不是这个名字」（2026-12-05 实测）═════════
+#
+# 用户原话（AGENTS.md 第 19 条）：「模型名 ≠ 实际跑的模型」。
+#
+# 事故：`glm-5.4` 在 TRAE 服务端被路由到豆包（Doubao-Seed-Evolving）。我们发
+# `glm-5.4__max`，用户拿到豆包的输出，账单按豆包价记。网关返回的 `model: glm-5.4-max`
+# 只是**回显请求**，不能证明 TRAE 真的用了 GLM。
+#
+# 面板只显示「GLM-5.4」+ 8/28/2 的名义价，用户会以为自己在用 GLM、按 GLM 价付费。
+# 这一条只做**标注**（不改单价、不改路由）：单价和金额已按账单名（豆包价）算，
+# 见 pricing.go 的 officialPricesCNY / billModelAliasCNY。
+#
+# 硬约束：**只动 glm-5.4**，其他模型一个都不许加标签。
+
+sub("internal/panel/app.js", '''function mdCaps(m) {''',
+    '''// BILL_MODEL_ALIAS 请求模型名 → TRAE 官方账单名。
+//
+// 与 scripts/cost_report.py 的 BILL_MODEL_MAP、internal/usage/pricing.go 的
+// billModelAliasCNY 是**同一份事实**，改一处必须三处一起改。
+//
+// 为什么需要：TRAE 账单记的是它自己解析出的模型名，不是我们请求的名字。
+// 2026-12-05 实测 `glm-5.4` → Doubao-Seed-Evolving（问模型「你是什么模型」答「豆包」；
+// 官方账单 197 条记在豆包名下 ¥32.6419；同窗口 196 条 glm-5.4-max 请求 token 逐条相等）。
+// 网关返回的 `model` 字段只是回显请求，**不能证明真的用了 GLM**（AGENTS.md 第 19 条）。
+//
+// 只有实测确认错路由的模型才进这张表；不在表里 = 按请求名计费，这是正常情况。
+const BILL_MODEL_ALIAS = { 'glm-5.4': 'Doubao-Seed-Evolving' };
+
+// billAliasOf 归一化后查映射：去 cn:/intl: 前缀、去 -max 后缀、小写。
+// 剥 -max 是因为 max 变体与基础版同路由（实测 glm-5.4-max 同样答豆包）。
+function billAliasOf(id) {
+  const k = String(id || '').toLowerCase()
+    .replace(/^(cn|intl):/, '')
+    .replace(/-max$/, '');
+  return BILL_MODEL_ALIAS[k] || '';
+}
+
+function mdCaps(m) {''', "M1 新增 BILL_MODEL_ALIAS + billAliasOf")
+
+sub("internal/panel/app.js", '''  if (m.legacy) out.push(['warn', '上代', m.legacy_reason || '客户端已隐藏，本仓仍放行']);''',
+    '''  if (m.legacy) out.push(['warn', '上代', m.legacy_reason || '客户端已隐藏，本仓仍放行']);
+  // 错路由标注：名字是 GLM-5.4，TRAE 实际跑的是豆包，账单也按豆包价记。
+  // 不标的话用户会以为自己在用 GLM、按 GLM 的名义价（8/28/2）付费 —— 实际是
+  // 豆包的输出质量 + 豆包价（6/30/1.2）。「已花」列已经是按豆包价算的，
+  // 这里补的是**用户看到模型名时会怎么误读**。
+  const alias = billAliasOf(m.id);
+  if (alias) {
+    out.push(['warn', '实际跑 ' + alias,
+      '2026-12-05 实测：TRAE 服务端把这个模型名路由到 ' + alias + '，账单也按它的价记。' +
+      '判断依据是问模型「你是什么模型？」（答「豆包」），不是看返回的 model 字段——' +
+      '那只是回显请求。所以：① 输出是 ' + alias + ' 的质量，不是 GLM-5.4；' +
+      '② 单价按 ' + alias + ' 的 6/30/1.2 元/百万（官方文档的 GLM-5.4 8/28/2 是名义价，' +
+      '从未实际生效）；③ 想用真 GLM 请选 glm-5.3（实测答「GLM」）。']);
+  }''', "M2 模型行标注实际跑的模型（只对 glm-5.4 生效）")
+
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
@@ -1749,6 +1850,69 @@ verify_only() {
   grep -q 'PTErr' "$TMP/internal/usage/usage.go" || die "usage.go 缺 PTErr"
   grep -q 'if ok {' "$TMP/internal/usage/usage.go" || die "usage.go 缺 if ok 分支"
   say "全部断言通过"
+
+  # ── 价表一致性：cost_report.py 的 PRICE 与 pricing.go 的 officialPricesCNY 逐条相等 ──
+  #
+  # 两处必须一致，否则「看板算的钱」和「面板算的钱」会分叉 —— 这正是历史上出现
+  # 「同一模型两个价」的原因。这里不是靠记性，是**真的把两张表解析出来比**。
+  say "价表一致性：cost_report.py PRICE ↔ pricing.go officialPricesCNY"
+  python3 - "$TMP" <<'PYEOF' || die "两处价表不一致"
+import io, os, re, sys
+
+tmp = sys.argv[1]
+
+# ── 1. Go 侧：officialPricesCNY 表 ──
+go = io.open(os.path.join(tmp, "internal/usage/pricing.go"), encoding="utf-8").read()
+m = re.search(r"var officialPricesCNY = map\[string\]\[3\]float64\{(.*?)\n\}", go, re.S)
+if not m:
+    sys.exit("[x] pricing.go 里找不到 officialPricesCNY 表")
+go_tbl = {}
+for k, a, b, c in re.findall(r'"([^"]+)"\s*:\s*\{([\d.]+),\s*([\d.]+),\s*([\d.]+)\}', m.group(1)):
+    go_tbl[k.lower()] = (float(a), float(b), float(c))
+
+# ── 2. Python 侧：PRICE 表（不 import，直接正则解析，避免副作用）──
+py = io.open("scripts/cost_report.py", encoding="utf-8").read()
+m = re.search(r"^PRICE = \{(.*?)^\}", py, re.S | re.M)
+if not m:
+    sys.exit("[x] cost_report.py 里找不到 PRICE 表")
+py_tbl = {}
+for k, a, b, c in re.findall(r'"([^"]+)"\s*:\s*\(([\d.]+),\s*([\d.]+),\s*([\d.]+)\)', m.group(1)):
+    py_tbl[k.lower()] = (float(a), float(b), float(c))
+
+# ── 3. 比较 ──
+bad = []
+for k in sorted(set(go_tbl) | set(py_tbl)):
+    g, p = go_tbl.get(k), py_tbl.get(k)
+    if g != p:
+        bad.append("  %-28s go=%s  py=%s" % (k, g, p))
+if bad:
+    print("[x] 两处价表不一致（%d 条）：" % len(bad))
+    print("\n".join(bad))
+    sys.exit(1)
+
+print("  ✓ 两处价表逐条相等（%d 条）" % len(go_tbl))
+
+# ── 4. glm-5.4 必须按豆包价（2026-12-05 实测），且映射三处齐全 ──
+GL54 = (6.0, 30.0, 1.2)
+if go_tbl.get("glm-5.4") != GL54:
+    sys.exit("[x] pricing.go 的 glm-5.4 不是豆包价 %s：%s" % (GL54, go_tbl.get("glm-5.4")))
+if py_tbl.get("glm-5.4") != GL54:
+    sys.exit("[x] cost_report.py 的 GLM-5.4 不是豆包价 %s：%s" % (GL54, py_tbl.get("glm-5.4")))
+if go_tbl.get("doubao-seed-evolving") != GL54:
+    sys.exit("[x] 豆包价被改了，glm-5.4 的映射会失效：%s" % (go_tbl.get("doubao-seed-evolving"),))
+print("  ✓ glm-5.4 = 豆包价 6/30/1.2（两处一致，与 Doubao-Seed-Evolving 同价）")
+
+# 三处映射表都必须有 glm-5.4 → 豆包
+alias_go = re.search(r'var billModelAliasCNY = map\[string\]string\{(.*?)\n\}', go, re.S)
+if not alias_go or not re.search(r'"glm-5\.4"\s*:\s*"doubao-seed-evolving"', alias_go.group(1)):
+    sys.exit("[x] pricing.go 缺 billModelAliasCNY 的 glm-5.4 → doubao-seed-evolving 映射")
+if not re.search(r'"glm-5\.4"\s*:\s*\(\s*"Doubao-Seed-Evolving"', py):
+    sys.exit("[x] cost_report.py 缺 BILL_MODEL_MAP 的 glm-5.4 映射")
+appjs = io.open(os.path.join(tmp, "internal/panel/app.js"), encoding="utf-8").read()
+if not re.search(r"'glm-5\.4'\s*:\s*'Doubao-Seed-Evolving'", appjs):
+    sys.exit("[x] app.js 缺 BILL_MODEL_ALIAS 的 glm-5.4 映射")
+print("  ✓ 三处映射表齐全（pricing.go / cost_report.py / app.js）")
+PYEOF
 
   say "验证完成。源码目录 $SRC 未被修改。"
 }

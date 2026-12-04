@@ -56,8 +56,13 @@
 **唯一实现**：`scripts/cost_report.py` 的 `PRICE`（25 条，官方刊例原价）。
 Go 侧同一张表在 `internal/usage/pricing.go` 的 `officialPricesCNY`（源码补丁注入）。
 
-两处**必须逐条相等**，`bash work/bill-refactor/acceptance.sh` 第 7 条会拦。
-校验命令：`python3 work/bill-refactor/verify_price_parity.py`
+两处**必须逐条相等**。校验命令（**解析两张表逐条比，不是 grep**）：
+
+```bash
+bash scripts/build-patched.sh --verify   # 末尾「价表一致性」一节
+```
+
+它同时断言：glm-5.4 = 豆包价 6/30/1.2、且三处映射表齐全。
 
 | 模型 | 输入 | 输出 | 缓存命中 |
 |---|---:|---:|---:|
@@ -71,7 +76,7 @@ Go 侧同一张表在 `internal/usage/pricing.go` 的 `officialPricesCNY`（源�
 | Doubao-Seed-Code | 1.2 | 8 | — |
 | Step-5 | 7 | 20 | 0.7 |
 | Step-5-Preview | 7 | 20 | 0.35 |
-| GLM-5.4 | 8 | 28 | 2 |
+| GLM-5.4 | **6** | **30** | **1.2** |
 | GLM-5.3-FlashX | 2 | 7 | 0.57 |
 | GLM-5.3-Flash | 0.8 | 2.8 | 0.23 |
 | GLM-5.3 | 8 | 28 | 2 |
@@ -85,6 +90,41 @@ Go 侧同一张表在 `internal/usage/pricing.go` 的 `officialPricesCNY`（源�
 | Kimi-K2.8-Preview | 6.5 | 27 | 1.7 |
 | MiMo-V2.6-Pro | 3 | 6 | 0.025 |
 | MiMo-V2.6-Flash | 1 | 2 | 0.02 |
+
+### GLM-5.4 为什么是 6/30/1.2（豆包价），不是官方文档的 8/28/2
+
+**官方文档的刊例价是 8/28/2。但 TRAE 服务端把 `glm-5.4` 路由到了 Doubao-Seed-Evolving，
+账单按豆包价 6/30/1.2 实际计费。8/28/2 是从未生效的名义价。**
+
+依据（2026-12-05 实测，见 `docs/PROBLEMS-2026-12-05.md` P-01）：
+
+1. **身份自检**：问模型「你是什么模型？」
+   - `cn:glm-5.4` → 答「豆包」✗
+   - `cn:glm-5.3` → 答「GLM」✓（对照组，路由正常）
+   - `DeepSeek-V4.1-Flash-1017` → 答「DeepSeek」✓（对照组，路由正常）
+2. **官方账单**：26 号账号（11126）的账单里，**197 条**记录记在 `Doubao-Seed-Evolving`
+   名下，金额 ¥32.6419。
+3. **token 逐条匹配**：同一时间窗的网关日志有 **196 条** `glm-5.4-max` 请求，
+   token 数与那 197 条豆包记录逐条相等（195/196 匹配，时间差 0-1 秒）。
+4. **金额反算**：官方 ¥32.6419 = 按豆包价算的 **¥32.6385**；
+   按 GLM 价 8/28/2 算则是 **¥52.05**（差 60%）。官方账单站在豆包价这边。
+5. **元数据旁证**：`glm-5.4` 是 48 个模型里**唯一**缺 `capability` /
+   `max_output_tokens` / `reasoning_effort_config` 的 —— TRAE 侧它是个半成品槽位。
+
+**所以面板按 6/30/1.2 算才是对的。** 按 8/28/2 算会把 glm-5.4 显示成 ¥279.05，
+而官方账单只有 ¥172 量级；改成豆包价后是 **¥172.24**（降 38.29%）。
+
+**请求名 → 账单名** 的映射记在三处，必须同步（`--verify` 会断言）：
+
+| 位置 | 表名 |
+|---|---|
+| `scripts/cost_report.py` | `BILL_MODEL_MAP` |
+| `internal/usage/pricing.go`（源码补丁） | `billModelAliasCNY` |
+| `internal/panel/app.js`（源码补丁） | `BILL_MODEL_ALIAS` |
+
+面板模型页对 `glm-5.4` 那一行有「实际跑 Doubao-Seed-Evolving」标签，
+依据是 AGENTS.md 第 19 条「模型名 ≠ 实际跑的模型」：**验证模型是否真的生效，
+只能问模型本身，不能看返回的 `model` 字段**（那只是回显请求）。
 
 ### 为什么不用上游 `pricing.go` 的 `listPricesCNY`
 

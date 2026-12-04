@@ -3,6 +3,12 @@ auths/
 app/
 data/
 config/config.json
+# config.json 的备份同样是**完整凭证文件**（install.sh:159 与 apply-policy 都会留底），
+# 里面明文含 api_key。原来只忽略 config/config.json 本身，备份落在同目录且叫
+# config.json.bak-<时间戳>，git check-ignore 判定为**未忽略** —— 一次 `git add -A`
+# 就把密钥提交进去了。AGENTS.md 第 1 条要求「任何情况下不得提交」，这里补上。
+config/config.json.bak-*
+config/config.json.bak
 .env
 backups/
 *.key
