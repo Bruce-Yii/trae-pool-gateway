@@ -40,6 +40,10 @@ PATHS=(
   "cooldown.soft_rate"
   "cooldown.soft_rate_max"
   "session_sticky.ttl"
+  # 这两个是「缓存能否命中」的总开关，漏了它们锁就管不住最关键的两个字段。
+  # agent_host 改回消费端 = 缓存全废、单价贵 8 倍；host_discovery=true 会自动改回去。
+  "upstream.agent_host"
+  "upstream.host_discovery"
 )
 
 # macOS 没有 sha256sum（只有 shasum）。锁里存的是 sha256，两边必须能算，否则 Mac 上改完

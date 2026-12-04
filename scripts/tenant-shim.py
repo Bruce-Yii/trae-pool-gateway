@@ -38,17 +38,18 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriza
 # 实测同样 token 量成本差 8 倍（deepseek-v4.1-flash 33.95 元 vs DeepSeek-V4.1-Flash-1017 4.2 元）。
 # 这里做一次兜底映射，客户端配错名也不会烧钱。
 MODEL_ALIAS = {
+    # 只有「消费池小写名 → 企业池名」的映射是有意义的，共 5 条。
     "cn:deepseek-v4.1-flash": "cn:DeepSeek-V4.1-Flash",
     "cn:deepseek-v4.1-flash-1017": "cn:DeepSeek-V4.1-Flash-1017",
     "cn:deepseek-v4-pro": "cn:DeepSeek-V4-Pro-Official",
     "cn:doubao-seed-2.1-pro": "cn:Doubao-Seed-2.1-pro",
-    "cn:doubao-seed-2.1-turbo": "cn:Doubao-Seed-2.1-turbo",
-    "cn:kimi-k3.1-pro": "cn:kimi-k3.1-pro",
-    "cn:glm-5.3": "cn:glm-5.3",
-    "cn:glm-5.3-flash": "cn:glm-5.3-flash",
-    "cn:minimax-m3.1-flash": "cn:minimax-m3.1-flash",
-    "cn:step-5-preview": "cn:step-5-preview",
+    "cn:doubao-seed-2.1-turbo": "cn:Doubao-Seed-2.1-Turbo",
 }
+# 原来还有 5 条 `"cn:kimi-k3.1-pro": "cn:kimi-k3.1-pro"` 这种自身映射，
+# 全是 no-op：命中后 obj[k] 赋回同一个值，changed=True 但内容没变，
+# 只会在日志里刷一行「model alias -> 同名」。已删（2026-12-04 审计 P-P3-5）。
+#
+# 判据：键和值相等 = 没有映射意义。要加新映射，键必须是上游**不认识**的名字。
 
 
 def normalize_model(obj):
