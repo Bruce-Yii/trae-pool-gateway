@@ -773,6 +773,221 @@ sub("internal/panel/app.js", '''    const d = await api('models');
       mdAll.forEach(m => { m.__cost = costByKey[norm(m.id)]; });
     }''', "S5d loadModels 并行拉 usage 并 join")
 
+# ═════════ ⑨ 面板可读性修复（A1/A2/A3/B1/B2，2026-12-04 浏览器逐页实测）═════════
+#
+# 这几条都不改数据口径，只改「同一份数据怎么说」。面板的价值全在读数准确：
+# 一个数字旁边挂着错标签，比不显示这个数字更糟——用户会据此做决定。
+
+# ── A1（E3）账号表删掉「错误」列 ──
+# 表里原本并列两列：「错误」和「成功 / 失败」。实测样本行是
+#   错误=0 ｜ 成功 / 失败=1412 / 46
+# 用户看到「0 个错误」和「46 个失败」同时出现，只会得出「面板自相矛盾」的结论。
+#
+# 两列确实不是同一个数，但「错误」这个列名让人以为是：
+#   「错误」= a.err_count = pool.entry.errCount = 熔断**连败**计数，
+#             只在内存里（重启归零）、成功一次就清零，回答的是
+#             「这个号离熔断还差几步」，不是「累计错了多少次」。
+#   「成功 / 失败」= success_count / err_total（台账 Life.Requests - Errors / Life.Errors），
+#             累计口径，才是「这个号一共失败过多少次」。
+# 累计失败数已经在「成功 / 失败」里，信息更全，所以删「错误」列而不是删另一个。
+# 删列必须同时删 <th> 和行内 <td>，否则整行左移一列、数据错位到隔壁表头下面。
+sub("internal/panel/index.html",
+    '''<th>Token</th><th>错误</th><th>成功 / 失败</th>''',
+    '''<th>Token</th><th>成功 / 失败</th>''',
+    "A1a 删账号表「错误」表头")
+
+sub("internal/panel/app.js",
+    '''      '<td class="num">' + (a.err_count || 0) + '</td>' +\n''',
+    '''''',
+    "A1b 删账号行「错误」单元格")
+
+# 空态那行的 colspan 不用动：它本来就是 11，而删列前整表是 12 列（11 个数据列 + 色条列），
+# 也就是说上游那个 colspan 一直少 1。删掉「错误」列后整表正好 11 列，colspan="11" 反而变对了。
+# （这里显式记一笔，免得下次有人「顺手」把它改成 10。）
+
+# ── A2（E14）运行日志底部不再显示恒为 0 的频道 ──
+# 原样是「任务 0 · 对话 149 · 系统 153」。task 频道是给上游 agent/builder 类长任务留的，
+# 本网关从来没往里写过东西，于是「任务 0」天天挂在页面上。用户第一反应是
+# 「任务计数坏了」或「有任务没显示出来」，而不是「这个频道本来就是空的」。
+# 一个恒为 0 的数字不是信息，是噪声——只列有数据的频道。
+sub("internal/panel/app.js",
+    '''      ? '任务 ' + (counts.task || 0) + ' · 对话 ' + (counts.chat || 0) + ' · 系统 ' + (counts.sys || 0)''',
+    '''      ? logCountText(counts)''',
+    "A2a 日志计数改走 logCountText")
+
+sub("internal/panel/app.js",
+    '''async function loadLogs() {''',
+    '''// logCountText 运行日志底部的频道计数：只列有数据的频道。
+//
+// 原来的写法固定输出「任务 0 · 对话 149 · 系统 153」，那个 0 会一直被读成故障。
+// 三个频道全空时给「暂无日志」而不是空串：空格子看起来像没渲染出来。
+function logCountText(counts) {
+  counts = counts || {};
+  const parts = [];
+  for (const [k, label] of [['task', '任务'], ['chat', '对话'], ['sys', '系统']]) {
+    const n = Number(counts[k] || 0);
+    if (n > 0) parts.push(label + ' ' + n);
+  }
+  return parts.length ? parts.join(' · ') : '暂无日志';
+}
+
+async function loadLogs() {''',
+    "A2b 新增 logCountText")
+
+# ── A3（E15）User-Agent 按括号截断 ──
+# 实测日志表显示「deepseek-harness/0.2.2-rc.5 (+https:」——CSS 的 .clip 在 300px 处硬切，
+# 切点正好落在括号中间。屏幕上是一个没闭合的括号，看起来就是渲染出 bug 了，
+# 用户会去查一个不存在的问题（已发生过一次误报）。
+# 括号里是联系地址/平台说明，排障要看的是产品名+版本号，所以按 "(" 截断；
+# 完整值留在 title 里（悬停可看），搜索过滤仍用完整 UA（reqMatch 读 e.user_agent）。
+sub("internal/panel/app.js",
+    '''      '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(ua) + '</span>' : '<span class="muted">—</span>') + '</td>' +''',
+    '''      '<td>' + (ua ? '<span class="clip" title="' + esc(ua) + '">' + esc(shortUA(ua)) + '</span>' : '<span class="muted">—</span>') + '</td>' +''',
+    "A3a UA 列改用 shortUA")
+
+sub("internal/panel/app.js",
+    '''function renderRequestTable() {''',
+    '''// shortUA User-Agent 的表格显示值：在第一个 "(" 之前截断。
+//
+// 官方客户端（含 DSH）的 UA 形如
+//   deepseek-harness/0.2.2-rc.5 (+https://github.com/...; os=windows)
+// 整串塞进列里会被 .clip 硬切成「...(+https:」，半个括号在日志页里像 bug。
+// 截断只影响显示，完整值仍在 title 属性里。
+function shortUA(ua) {
+  const s = String(ua == null ? '' : ua).trim();
+  const i = s.indexOf('(');
+  // 以 "(" 开头（没有产品名）时不截：截完是空串，比截断更难看。
+  return i > 0 ? s.slice(0, i).trim() : s;
+}
+
+function renderRequestTable() {''',
+    "A3b 新增 shortUA")
+
+# ── B1（S2）已禁用要显示「为什么禁用」 ──
+# 池里两个号显示「已禁用」，但看不出是额度耗尽、凭证失效还是人工关的——
+# 这三种的处理动作完全不同（换号/加额度 vs 重登 vs 只是临时下线）。
+# 数据其实早就在：/panel/api/overview 的 accounts[].reason（pool.Status.Reason），
+# 后端一直透传，前端从来没显示过。取值来自 pool.go：
+#   "session dead"        连续 3 次 session 失效被自动禁用（sessionDeadThreshold）
+#   "disabled from panel" 面板上点了「禁用」
+# 老版本或手工改的 state.json 可能没有 reason：这时不猜，明说「原因未知」。
+# 唯一的例外是「额度耗尽」——它不看 reason 看额度本身：已花 ≥ 席位额度时上游会拒服务
+# （实测 code=4220），这类号即使 reason 是空的也该显示额度耗尽。
+sub("internal/panel/app.js",
+    '''    if (a.disabled) st.push(tag('bad', '已禁用'));''',
+    '''    // 已禁用必须带原因，否则「已禁用」三个字无法决定下一步做什么。
+    if (a.disabled) {
+      const dr = disabledReason(a);
+      st.push(tag('bad', '已禁用', dr[1]));
+      st.push(tag('mute', dr[0], dr[1]));
+    }''',
+    "B1a 已禁用标签带原因")
+
+sub("internal/panel/app.js",
+    '''let checkinState = {};''',
+    '''// disabledReason 已禁用账号的「为什么」：[可见短标签, 悬停说明]。
+//
+// reason 由 pool.go 写入、panel.go 透传；空值不编理由（见上面 B1 的注释）。
+function disabledReason(a) {
+  a = a || {};
+  const r = String(a.reason || '').trim();
+  if (r === 'session dead') {
+    return ['凭证失效', '连续 3 次 session 失效被自动禁用；重新登录后点「启用」即可恢复选号'];
+  }
+  if (r === 'disabled from panel') return ['手动禁用', '在面板上点了「禁用」；点「启用」可恢复选号'];
+  if (r) return [r, '禁用原因：' + r];
+  const quota = Number(a.quota_yuan || 0);
+  const used = Number(a.credits_yuan);
+  if (quota > 0 && Number.isFinite(used) && used >= quota) {
+    return ['额度耗尽', '已花 ' + fmtYuan(used) + ' ≥ 席位额度 ' + fmtYuan(quota) +
+      '；额度用尽后上游会拒服务（实测 code=4220）'];
+  }
+  return ['原因未知', '池状态里没有 reason 字段（老版本或手工改的 state.json）；点「启用」可恢复选号'];
+}
+
+let checkinState = {};''',
+    "B1b 新增 disabledReason")
+
+# ── B2（S3）账号表「额度」列可点击排序 ──
+# 10 个号里要人工扫一遍才找得到哪个快用完。按已花金额（credits_yuan）排序，
+# 降序 = 花得最多的在最上面 = 最接近额度耗尽的号。
+#
+# 排序状态必须存在模块变量里：loadOverview 每 5 秒重建一次 tbody（5s 轮询），
+# 状态放 DOM 或行内属性会被下一次重建冲掉。与模型页 mdSort 同一思路，
+# 区别是这里点表头而不是下拉框（列少、操作更直接）。
+sub("internal/panel/app.js",
+    '''function renderAccounts(list) {''',
+    '''// accSort 账号表「额度」列的排序状态：'' = 上游原顺序，'used_desc' / 'used_asc' = 按已花金额。
+let accSort = '';
+// accLast 最近一次渲染用的账号列表：切换排序时原地重排，不重新拉 overview
+// （排序是纯展示行为，不该为了一次点击打一次上游接口）。
+let accLast = [];
+
+// accSortList 按 accSort 返回排好序的新数组（不改入参，上游顺序仍可回溯）。
+//
+// 排序键是 credits_yuan（已花金额，元）。**没有** credits_yuan 的号（台账里没有可计价调用）
+// 恒排最后，不随升降方向翻到最前：一列「—」占住最上面只会把真正要看的号挤下去。
+// 不能按 credits 排：那是积分，且是长期不刷新的坏计数器（台账 D-11）。
+function accSortList(list) {
+  const out = (list || []).slice();
+  if (!accSort) return out;
+  const key = a => (a && a.credits_yuan != null ? Number(a.credits_yuan) : NaN);
+  const dir = accSort === 'used_asc' ? 1 : -1;
+  out.sort((x, y) => {
+    const a = key(x), b = key(y);
+    const an = Number.isFinite(a), bn = Number.isFinite(b);
+    if (!an && !bn) return 0;
+    if (!an) return 1;
+    if (!bn) return -1;
+    return (a - b) * dir;
+  });
+  return out;
+}
+
+// bindAccSortHeader 把「额度」表头变成排序开关：降序 → 升序 → 原顺序。
+//
+// 用 textContent 找表头，而不是给 index.html 的 <th> 加 id/class：
+//   - 上游 internal/panel/usd_display_test.go 的 TestAccountsColumnHeaderSaysQuota
+//     逐字断言 index.html 里有 "<th>额度</th>"，加属性会让那条测试失败；
+//   - 也不能按固定列号取：A1 刚删掉「错误」列，列号已经变过一次了。
+function bindAccSortHeader() {
+  const th = Array.from(document.querySelectorAll('#view-accounts table.acc thead th'))
+    .find(el => el.textContent.trim().startsWith('额度'));
+  if (!th) return;
+  th.style.cursor = 'pointer';
+  th.title = '点击按「已花金额（元）」排序：降序（花得最多在前）→ 升序 → 上游原顺序';
+  const mark = document.createElement('span');
+  mark.id = 'accSortMark';
+  mark.style.marginLeft = '4px';
+  mark.style.color = 'var(--ink-3)';
+  th.appendChild(mark);
+  const paint = () => {
+    mark.textContent = accSort === 'used_desc' ? '▾' : accSort === 'used_asc' ? '▴' : '';
+  };
+  th.onclick = () => {
+    accSort = accSort === '' ? 'used_desc' : accSort === 'used_desc' ? 'used_asc' : '';
+    paint();
+    renderAccounts(accLast);
+  };
+  paint();
+}
+
+function renderAccounts(list) {
+  accLast = list;''',
+    "B2a 新增 accSort/accSortList/bindAccSortHeader")
+
+sub("internal/panel/app.js",
+    '''  tb.innerHTML = list.map(a => {''',
+    '''  tb.innerHTML = accSortList(list).map(a => {''',
+    "B2b 渲染时应用排序")
+
+sub("internal/panel/app.js",
+    '''  $('accBody').addEventListener('click', async ev => {''',
+    '''  // 「额度」表头点击排序：绑在表头上而不是每行，重建 tbody 不影响绑定。
+  bindAccSortHeader();
+  $('accBody').addEventListener('click', async ev => {''',
+    "B2c boot 里绑定表头排序")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
