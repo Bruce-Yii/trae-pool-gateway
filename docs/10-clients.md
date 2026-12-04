@@ -1,16 +1,28 @@
 # 10 客户端接入
 
+
+**两个端口都能用，Base URL 用哪个都行**：
+
+| 端口 | 角色 | 说明 |
+|---|---|---|
+| **7865** | **兼容入口（推荐给既有客户端）** | `scripts/port-alias.py` 纯 TCP 中继到 7864。DSH 等既有客户端配的都是这个，**不用改** |
+| 7864 | 规范入口 | 网关本体，面板也在这（`/panel/`） |
+
+7865 原本是 `scripts/tenant-shim.py`（发 `session_id` 的壳）。2026-12-04 该功能编进
+`app/tw2api` 后壳被删，但客户端配置全指向 7865，删了就连不上 —— 所以现在用中继接回来。
+**7865 只是转发，不参与任何业务逻辑；出问题看 7864 的日志即可。**
+
 ## 先记住两行
 
 ```
-Base URL : http://<主机>:7864/v1     ← 只有一个端口
+Base URL : http://<主机>:7865/v1     ← 7865 和 7864 都行
 API Key  : config/config.json 的 api_key
 ```
 
 `7864` 是网关本体（面板、内部调用），**客户端不要直连**：企业号缺 `session_id` 会被上游拒成 `4001`。
 个人号直连 7864 能通，但没有缓存。
 
-远程访问（tailnet）时把主机换成 `<主机名>.ts.net`，端口仍是 7864。
+远程访问（tailnet）时把主机换成 `<主机名>.ts.net`，端口仍是 7865（或 7864）。
 
 ## 支持的协议
 
@@ -39,7 +51,7 @@ API Key  : config/config.json 的 api_key
 ### Claude Code
 
 ```bash
-export ANTHROPIC_BASE_URL="http://127.0.0.1:7864"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:7865"
 export ANTHROPIC_API_KEY="<你的 api_key>"
 claude
 ```
@@ -121,7 +133,7 @@ curl -s http://127.0.0.1:7864/v1/chat/completions \
 | `unknown model` | 模型名不在企业池 | 用 `/v1/models` 的 id |
 | 流式无输出但 200 | 上游拒绝帧被包成 200 | 查 `data/tw2api.log` |
 | 缓存命中 0 | 前缀总在变 / 换号 | 见 [`08-thinking-effort.md`](08-thinking-effort.md) 与 [`07-local-operation.md`](07-local-operation.md) |
-| Claude Code 报 404 | base URL 多写了 `/v1` | 填 `http://host:7864` |
+| Claude Code 报 404 | base URL 多写了 `/v1` | 填 `http://host:7865` |
 
 ## 给多人用
 

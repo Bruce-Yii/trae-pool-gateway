@@ -34,7 +34,15 @@ snap_pids() {
   pgrep -f "$LOCAL_DIR/scripts/snapshot-usage.sh" 2>/dev/null || true
 }
 
+# alias_pids 是 7865 兼容中继（脚本 port-alias.py）。
+alias_pids() {
+  pgrep -f "$LOCAL_DIR/scripts/port-alias.py" 2>/dev/null || true
+}
+
 PORT="${TW2API_PORT:-7864}"
+# 兼容端口：既有客户端（DSH 等）配的都是 7865，不能因为内部改成单端口就让它们连不上。
+# 设 TW2API_ALIAS_PORT=0 可关闭。
+ALIAS_PORT="${TW2API_ALIAS_PORT:-7865}"
 MODE="${1:-start}"
 
 # macOS 由 launchd 托管（install.sh 装好 plist）。本脚本依赖 setsid（util-linux，macOS 没有）
@@ -50,17 +58,26 @@ EOS
 fi
 
 status() {
-  # 2026-12-04：7865（session_id 注入壳）和 7866（面板代理）已废弃。
-  # 两个功能都编进了 app/tw2api，现在只有一个端口。
-  local gw snap
+  # 2026-12-04：7865 注入壳和 7866 面板代理的**逻辑**已编进 app/tw2api。
+  # 但 7865 作为**兼容入口**保留（客户端都配的这个），由 port-alias.py 转发到 7864。
+  local gw snap alias
   gw="$(gw_pids | head -1 || true)"
   snap="$(snap_pids | head -1 || true)"
+  alias="$(alias_pids | head -1 || true)"
   printf 'gateway(%s): %s\n' "$PORT" "${gw:-down}"
   printf 'snapshot     : %s\n' "${snap:-down}"
-  ss -ltn 2>/dev/null | grep -E ":${PORT} " || echo "（无监听）"
-  local h1
+  if [ "$ALIAS_PORT" != "0" ]; then
+    printf 'alias(%s)   : %s\n' "$ALIAS_PORT" "${alias:-down}"
+  fi
+  ss -ltn 2>/dev/null | grep -E ":(${PORT}|${ALIAS_PORT}) " || echo "（无监听）"
+  local h1 h2
   h1="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/healthz" 2>/dev/null || true)"
-  printf 'healthz: %s=%s\n' "$PORT" "${h1:-000}"
+  printf 'healthz: %s=%s' "$PORT" "${h1:-000}"
+  if [ "$ALIAS_PORT" != "0" ]; then
+    h2="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${ALIAS_PORT}/healthz" 2>/dev/null || true)"
+    printf '  %s=%s' "$ALIAS_PORT" "${h2:-000}"
+  fi
+  printf '\n'
 }
 
 stop_all() {
@@ -73,6 +90,7 @@ stop_all() {
   local p
   for p in $(gw_pids); do kill "$p" 2>/dev/null || true; done
   for p in $(snap_pids); do kill "$p" 2>/dev/null || true; done
+  for p in $(alias_pids); do kill "$p" 2>/dev/null || true; done
   sleep 2
 }
 
@@ -107,6 +125,20 @@ gw_pids | head -1 > data/tw2api.pid || true
 if [ -z "$(snap_pids)" ]; then
   setsid nohup bash "$LOCAL_DIR/scripts/snapshot-usage.sh" >> data/usage-snapshot.log 2>&1 < /dev/null &
   disown || true
+fi
+
+# 兼容中继：7865 → 7864
+#
+# 为什么留着它：7865 原本是 tenant-shim.py，2026-12-04 其功能（session_id 注入）
+# 编进二进制后壳被删，但**所有既有客户端（DSH 等）配的 Base URL 都是 7865**，
+# 删掉后它们全部连不上（用户实测："我一直用的都是这个端点"）。
+# 这里用纯 TCP 中继把 7865 接回来，7864 仍是规范入口，两个都能用。
+if [ "$ALIAS_PORT" != "0" ] && [ -z "$(alias_pids)" ]; then
+  setsid nohup python3 "$LOCAL_DIR/scripts/port-alias.py" \
+    --listen "$ALIAS_PORT" --target "$PORT" \
+    >> data/port-alias.log 2>&1 < /dev/null &
+  disown || true
+  sleep 1
 fi
 
 

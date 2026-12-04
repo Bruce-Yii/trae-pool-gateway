@@ -2,22 +2,22 @@
 
 ## 端点
 
-**只有一个端口：7864。**
+**两个端口都能用：7865（兼容入口）、7864（规范入口）。**
 
 | 用途 | 地址 |
 |---|---|
-| **客户端接入** | `http://localhost:7864/v1` |
+| **客户端接入** | `http://localhost:7865/v1`（=7864，兼容中继） |
 | **面板** | `http://localhost:7864/panel/` |
 | 成本看板（可选） | `python3 scripts/cost_report.py --serve` → `http://127.0.0.1:7866/cost` |
 
 API Key 在 `config/config.json` 的 `api_key`。面板本机免登录（源码级补丁注入）。
 
-> **2026-12-04 变更**：7865（`session_id` 注入壳）和 7866（面板代理）已删除。
-> 两个功能都编进了 `app/tw2api`：
+> **2026-12-04 变更**：7865（`session_id` 注入壳）与 7866（面板代理）的**逻辑**已编进 `app/tw2api`：
 > - `session_id` 在 `internal/upstream/payload.go` 的 `PrepareBody` 里补
 > - 面板免登录在 `internal/panel/index.go` 的 `appScript` 里注入（只给回环请求）
 >
-> 客户端配置里的 `7865` 要改成 `7864`。
+> **但 7865 作为端口保留**：`scripts/port-alias.py` 纯 TCP 中继到 7864。
+> 既有客户端（DSH 等）配的都是 7865，删端口等于全体断线 —— 2026-12-05 就这么断过一次。
 
 ## 启动 / 停止
 

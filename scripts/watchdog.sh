@@ -19,6 +19,8 @@ cd "$(dirname "$0")/.." || exit 1
 
 LOCAL_DIR="$(pwd -P)"
 PORT="${TW2API_PORT:-7864}"
+# 兼容中继端口：客户端配的是 7865，中继挂了等于全体连不上，必须一起看。
+ALIAS_PORT="${TW2API_ALIAS_PORT:-7865}"
 INTERVAL="${WATCHDOG_INTERVAL:-30}"     # 检查间隔（秒）
 FAIL_THRESHOLD="${WATCHDOG_FAILS:-3}"   # 连续失败几次才重启
 LOG="data/watchdog.log"
@@ -27,7 +29,12 @@ mkdir -p data
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 
 healthy() {
-  curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1
+  curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1 || return 1
+  # 中继能开就一起查：监听端口不等于能转发，所以直接打 /healthz
+  if [ "$ALIAS_PORT" != "0" ]; then
+    curl -fsS --max-time 5 "http://127.0.0.1:${ALIAS_PORT}/healthz" >/dev/null 2>&1 || return 1
+  fi
+  return 0
 }
 
 gw_alive() {
