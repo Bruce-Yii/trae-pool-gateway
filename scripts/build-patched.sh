@@ -988,6 +988,176 @@ sub("internal/panel/app.js",
   $('accBody').addEventListener('click', async ev => {''',
     "B2c boot 里绑定表头排序")
 
+
+# ═════════ ⑨ C 级修复（2026-12-04 第二轮浏览器实测）═════════
+
+# E7：「¥0.00」和「—」混用。0 是「花了 0 元」，— 是「没数据」，语义不同。
+# 时段表用的是 fmtYuan（>=0.01 才 2 位，<0.01 给 4 位），但 0 会显示成 ¥0.00。
+sub("internal/panel/app.js", '''function fmtYuan(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '¥—';''',
+    '''function fmtYuan(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '¥—';
+  // 0 不写 ¥0.00：0.00 看起来像「有精度的小钱」，而 0 就是 0。
+  // 与「—」（没数据）区分开：— 是不知道，¥0 是确实没花。
+  if (n === 0) return '¥0';''', "E7 fmtYuan 0 值写 ¥0 而不是 ¥0.00")
+
+# E12：配置页只有部分字段标了「改动需重启进程」，其他没说。
+# 按 saveConfig 的 restart_required 实际行为标注（读代码确认，不是猜）：
+#   - 立即生效：api_key（ApplyAPIKey 热更新）、排程类（Scheduler 热改）
+#   - 需重启：listen / auths_dir / state_path（进程启动时读一次）
+sub("internal/panel/index.html", '''          <header><h3>冷却与熔断</h3></header>''',
+    '''          <header><h3>冷却与熔断</h3><span class="grow"></span><span class="note">改动即时生效</span></header>''',
+    "E12a 冷却与熔断组标注即时生效")
+
+sub("internal/panel/index.html", '''          <header><h3>选号</h3></header>''',
+    '''          <header><h3>选号</h3><span class="grow"></span><span class="note">改动即时生效</span></header>''',
+    "E12b 选号组标注即时生效")
+
+sub("internal/panel/index.html", '''          <header><h3>会话粘性</h3></header>''',
+    '''          <header><h3>会话粘性</h3><span class="grow"></span><span class="note">改动即时生效</span></header>''',
+    "E12c 会话粘性组标注即时生效")
+
+sub("internal/panel/index.html", '''          <header><h3>上游</h3></header>''',
+    '''          <header><h3>上游</h3><span class="grow"></span><span class="note">改动需重启进程（基址在启动时读取）</span></header>''',
+    "E12d 上游组标注需重启")
+
+sub("internal/panel/index.html", '''          <header><h3>日志</h3></header>''',
+    '''          <header><h3>日志</h3><span class="grow"></span><span class="note">改动即时生效</span></header>''',
+    "E12e 日志组标注即时生效")
+
+# E10 + S10：积分构成页的警告条补「积分是什么」的定义 + 跳转到账号池的按钮。
+# 积分是上游积分包的记账单位，不参与基础会话扣费，且该计数器可能长期未刷新。
+# 用户实测：额度耗尽的号用积分也兑不出额度 —— 积分连兑换价值都没有。
+sub("internal/panel/index.html", '''          ⚠ <b>这些积分不参与基础会话扣费</b>，仅供查看。真实额度看「账号池」页每行的
+          <b>¥金额 / ¥40.00</b>（按官方计费公式从 token 台账推算）。
+          依据：官方用量明细 223 行「消耗来源」全部是「基础用量」，没有一行走积分。''',
+    '''          ⚠ <b>这些积分不参与基础会话扣费</b>，仅供查看。
+          <b>积分是上游积分包的记账单位，不是金额、不能兑换额度</b>——实测额度耗尽的号
+          用积分也兑不出额度，且该计数器可能长期未刷新（90 分钟不动一分）。
+          真实额度看「账号池」页每行的 <b>¥金额 / ¥40.00</b>（按官方计费公式从 token 台账推算）。
+          依据：官方用量明细 223 行「消耗来源」全部是「基础用量」，没有一行走积分。
+          <button type="button" class="xs" id="btnGotoAccounts" style="margin-left:8px">去账号池看真实额度 →</button>''',
+    "E10+S10 积分页补定义 + 跳转账号池按钮")
+
+sub("internal/panel/app.js", '''function initKeyReveal() {''',
+    '''// 积分构成页 → 账号池页的跳转。积分不可信，真实额度在账号池页。
+function initGotoAccounts() {
+  const btn = $('btnGotoAccounts');
+  if (!btn) return;
+  btn.onclick = () => { location.hash = '#accounts'; };
+}
+
+function initKeyReveal() {''', "S10b 新增 initGotoAccounts")
+
+# 把 initGotoAccounts 挂进 boot()
+sub("internal/panel/app.js", '''  const h = (location.hash || '#accounts').slice(1);''',
+    '''  initGotoAccounts();
+  const h = (location.hash || '#accounts').slice(1);''', "S10c boot 里调 initGotoAccounts")
+
+
+
+
+
+# ═════════ ⑩ 日志页增强 + 成本口径只读展示（2026-12-04 第二轮）═════════
+
+# S14：日志只能按「结果」和「时间」筛，不能按账号/模型筛。
+# 后端 /panel/api/request_logs 早就支持 account / model 查询参数
+# （reqlog.Filter 的 Account / Model 字段，见 internal/reqlog/reqlog.go:97），
+# 只是前端没做入口。加两个输入框，透传到 query string。
+sub("internal/panel/index.html", '''          <span class="trange" id="reqRange"></span>''',
+    '''          <input id="reqAccount" type="search" placeholder="账号（uid 或昵称）" aria-label="按账号筛选" style="max-width:160px">
+          <input id="reqModel" type="search" placeholder="模型（如 kimi）" aria-label="按模型筛选" style="max-width:160px">
+          <span class="trange" id="reqRange"></span>''',
+    "S14a 日志加账号/模型筛选输入框")
+
+sub("internal/panel/app.js", '''let reqFilter = { q: '', outcome: '' };''',
+    '''let reqFilter = { q: '', outcome: '', account: '', model: '' };''',
+    "S14b reqFilter 加 account/model 字段")
+
+sub("internal/panel/app.js", '''    reqFilter.outcome = $('reqOutcome').value;''',
+    '''    reqFilter.outcome = $('reqOutcome').value;''', "S14c 占位（保持原行）")
+
+sub("internal/panel/app.js", '''  if ($('reqQ')) $('reqQ').oninput = () => {''',
+    '''  // 账号/模型筛选：后端 Filter 直接支持，透传成 query 参数（服务端筛，不是前端筛）。
+  const bindFilter = (id, key) => {
+    const el = $(id);
+    if (!el) return;
+    el.oninput = () => {
+      clearTimeout(reqQTimer);
+      reqQTimer = setTimeout(() => { reqFilter[key] = el.value.trim(); loadRequestLogs(); }, 250);
+    };
+  };
+  bindFilter('reqAccount', 'account');
+  bindFilter('reqModel', 'model');
+
+  if ($('reqQ')) $('reqQ').oninput = () => {''', "S14d 绑定账号/模型筛选")
+
+# S15：日志页没有「失败」统计。metrics 里已有 errors 类字段，加一张卡。
+sub("internal/panel/app.js", '''    usStat(fmtTok(a.files), '归档文件');''',
+    '''    usStat(fmtTok(a.files), '归档文件') +
+    usStat(String((m.entries || 0) - (m.ok || 0) || 0), '失败');''',
+    "S15a 日志统计加失败卡")
+
+# S16：日志不能导出。纯前端 Blob 下载，不新增后端接口（条目已在内存里）。
+sub("internal/panel/index.html", '''          <button class="xs" id="btnReqReload">重新读取</button>''',
+    '''          <button class="xs" id="btnReqExport">导出 JSON</button>
+          <button class="xs" id="btnReqReload">重新读取</button>''',
+    "S16a 日志加导出按钮")
+
+sub("internal/panel/app.js", '''  if ($('btnReqReload')) $('btnReqReload').onclick = loadLogs;''',
+    '''  // 导出当前筛选后的条目为 JSON。纯前端，不新增后端接口。
+  const exp = $('btnReqExport');
+  if (exp) exp.onclick = () => {
+    const rows = reqEntries.filter(e => reqMatch(e)).map((e, i) => {
+      const o = Object.assign({}, e);
+      o.cost_yuan = (reqCosts && i < reqCosts.length) ? reqCosts[i] : null;
+      return o;
+    });
+    const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'trae-pool-requests-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  };
+
+  if ($('btnReqReload')) $('btnReqReload').onclick = loadLogs;''', "S16b 导出实现")
+
+# S13：成本口径只读展示。这些参数改错了钱就算错，不该让面板随手改 ——
+# 所以只展示「当前值 + 来源」，不给编辑入口。
+sub("internal/panel/index.html", '''          <header><h3>日志</h3><span class="grow"></span><span class="note">改动即时生效</span></header>''',
+    '''          <header><h3>日志</h3><span class="grow"></span><span class="note">改动即时生效</span></header>''',
+    "S13 占位（日志组已在 E12e 标注）")
+
+# S13：成本口径只读展示。这些参数改错了钱就算错，不该让面板随手改 ——
+# 只展示「当前值 + 来源」，不给编辑入口。
+# 要改就改代码：scripts/cost_report.py 的 PRICE / SEAT_QUOTA_YUAN，
+# 以及 scripts/build-patched.sh 里的 officialPricesCNY（两处必须逐条一致）。
+sub("internal/panel/index.html", '''      </form>
+    </section>
+
+    <!-- 用量 -->''',
+    '''      </form>
+
+      <div class="box">
+        <header><h3>计费口径</h3><span class="grow"></span><span class="note">只读 · 改它要动代码</span></header>
+        <div class="pad">
+          <table class="kv">
+            <tr><td>席位额度</td><td><b>¥40.00</b> / 席 / 月</td><td class="note">来源：官方套餐表「基础会话总限额」</td></tr>
+            <tr><td>活动折扣</td><td><b>5 折</b></td><td class="note">实现：逐项 token 四舍五入折半（不是最后乘 0.5）</td></tr>
+            <tr><td>价格表</td><td><b>25 条</b>官方刊例价</td><td class="note">cost_report.py 与 pricing.go 逐条一致</td></tr>
+            <tr><td>未收录单价的模型</td><td><b>显示 —</b></td><td class="note">官方文档没有定价（如 minimax-m4），token 不计入金额</td></tr>
+            <tr><td>口径边界</td><td colspan="2" class="note">只统计经过本网关的流量；IDE 直连与补全不经过，不等于官方账单</td></tr>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 用量 -->''', "S13 配置页加计费口径只读区块")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
