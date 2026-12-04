@@ -24,15 +24,15 @@
     "upstream.agent_host",
     "upstream.host_discovery"
   ],
-  "guardSha256": "2350fb23c8b0bfb3427e5a0d0a7e0f4cce4aecf69005230e657d7bd352eb29d1",
-  "policySha256": "13437cfef525223ccd11ef1769e7767c9b4bef0fb77b9b267fa30fc03c9b8902",
-  "generatedAt": "2026-12-04T22:27:06Z",
+  "guardSha256": "f48f949ba4e84c753bee1033a45ad0b66258b1e94e0a075b18c5a0f8a7f33a0a",
+  "policySha256": "9d1bb5139ed221d320da810f4910759f8cc0dd58cd4ebce3a6a6513a602e1587",
+  "generatedAt": "2026-12-04T23:07:45Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
-    "builtSha256": "ed0dec240e41c6e186bcd22188fc4c0c88a845d41a66871686f15ebbda01496f",
+    "builtSha256": "c061c072ba1a6dd4f85770b9e71c1a03e3737a61dc8ed10cf98af526f103ce9b",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "a3d4f22183f2e27ef187d788dfd0ce52168b788322db29160fbfc48543835862",
+    "patchScriptSha256": "40634e28570e0c2ac8e2ed4c14ba97ec946c670ec63d58556698ffdf32940e87",
     "patches": [
       "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
       "internal/usage/usage.go: token 累加包进 if ok 分支",
@@ -75,9 +75,9 @@
       "internal/panel/app.js: E13g renderRequestMetrics 接收 costs",
       "internal/panel/app.js: E13h 调用点传入 costs",
       "internal/panel/index.html: S5a 模型表加已花列表头",
-      "internal/panel/app.js: S5b 模型行加已花单元格",
-      "internal/panel/app.js: S5c 新增 costCell",
-      "internal/panel/app.js: S5d loadModels 并行拉 usage 并 join",
+      "internal/panel/app.js: S5b 模型行加已花单元格（传 join 来源 meta）",
+      "internal/panel/app.js: S5c 新增 costCell（带 join 来源 title）",
+      "internal/panel/app.js: S5d loadModels 并行拉 usage 并 join（累加多记账名 + 记录 join 来源）",
       "internal/panel/index.html: A1a 删账号表「错误」表头",
       "internal/panel/app.js: A1b 删账号行「错误」单元格",
       "internal/panel/app.js: A2a 日志计数改走 logCountText",
@@ -157,11 +157,14 @@
       "internal/panel/app.js: R33e 账号表用 accName",
       "internal/panel/app.js: R33f 到期表用 accName",
       "internal/panel/app.js: M1 新增 BILL_MODEL_ALIAS + billAliasOf",
-      "internal/panel/app.js: M2 模型行标注实际跑的模型（只对 glm-5.4 生效）"
+      "internal/panel/app.js: M2 模型行标注实际跑的模型（只对 glm-5.4 生效）",
+      "internal/server/handler.go: T2a [max] 日志打客户端请求名 + 触发原因",
+      "internal/panel/index.html: T2b 面板配置页标注 Max 行为（只读说明）"
     ],
     "reason": "两条独立理由。① 失败请求 token 与成功请求混在同一台账：上游 Recorder.Add 不区分 ok，把失败 token 也累加进 PT/CT/CH。2026-12-04 用逐小时对齐验证（5 个可比小时、网关与官方 xlsx 逐字节相等、差=0），该偏差在这批数据上**未观察到**；补丁保留（把失败 token 分离到 PTErr/CTErr 是更正确的设计），但不再以「+24.6% 偏差」为据。② 面板把积分当计费单位显示：官方计费口径是元（enterprise_billing-items.md 计费公式与单价表），而 credits 是积分且是坏计数器（90 分钟内消耗 ¥5.87 的 token，10 个号 credits 一分未动，8 个快照实测）。补丁新增官方元价表与 EstimateYuan，积分字段原样保留、不做任何换算（AGENTS.md 第 16 条）。",
     "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
     "billingDocRef": "docs/12-billing.md",
-    "ledgerRef": "docs/WORK-LEDGER.md"
+    "ledgerRef": "docs/WORK-LEDGER.md",
+    "builtFromPatchScriptSha256": "40634e28570e0c2ac8e2ed4c14ba97ec946c670ec63d58556698ffdf32940e87"
   }
 }

@@ -33,6 +33,30 @@ def setv($p; $v): req($p) | setpath($p; $v);
 #     这是「策略层字段」的固有代价，不是 bug —— 策略本来就不该由面板托管。
 def setx($p; $v): setpath($p; $v);
 
+# setreal —— 上游**真实消费**、但 config.example.json 里没列出的字段。
+#
+# 为什么不能用 setv：setv 要求字段出现在 config.example.json 里（那是它的设计目的 ——
+# 上游改字段名时 install 当场失败）。但上游的 example 文件并不完整：
+# v2026.11.25.1753 的 config.example.json 顶层只有 listen/api_key/auth_dir/state_file/
+# default_model/cooldown/schedule/upstream/pool/session_sticky/prompt —— **没有 logging 段**。
+# 而 logging.* 在 Go 侧是真实存在的（下面每个字段都给了行号，可复核）：
+#
+#   cmd/server/config.go:132-137   Config.Logging 结构体（5 个 json tag）
+#   cmd/server/config.go:196-197   Default() 里的默认值
+#   cmd/server/config.go:451-456   normalize() 里 <=0 时回落默认
+#   cmd/server/main.go:153-155     reqlog.Config{Enabled, RetentionDays, MaxBytes} 从这里取
+#   cmd/server/main.go:158-161     开了会打「[reqlog] 请求归档 …」日志
+#
+# 所以这不是「编一个死配置」：网关真的读它。用 setx 会让读者以为没人消费，
+# 用 setv 会让 install 直接 die（字段不在 example 里）。第三种写法才如实。
+#
+# **代价（必须记住）**：这一族字段失去了 setv 的「上游改名就报错」保护。
+# 升级上游后请手工核一次（一条命令）：
+#   grep -c 'RequestArchiveEnabled\|RequestArchiveMaxMB\|RequestArchiveRetentionDays' \
+#     work/upstream-src/cmd/server/config.go
+# 期望 ≥ 6。若变成 0，说明字段改名了，这个策略块已静默失效，要跟着改。
+def setreal($p; $v): setpath($p; $v);
+
 # ── 可疑模型清单（AGENTS.md 第 19 条「模型名 ≠ 实际跑的模型」）──────────────
 # 依据全部是实测，不是推测。detected_at 是**第一次测出来**的日期。
 #
@@ -100,16 +124,53 @@ setv(["api_key"]; $api_key)
 | setv(["upstream", "agent_host"]; "https://console.enterprise.trae.cn")
 | setv(["upstream", "host_discovery"]; false)
 
+# ── 请求记录落盘（P-10，2026-12-05 开）────────────────────────────────────
+#
+# 现状：启动日志一直是
+#   [reqlog] 请求记录仅存内存（最近 100 条）；开启 logging.request_archive_enabled 可跨重启保留
+# 后果：重启后查不到历史请求，排障只能翻 data/tw2api.log 的文本行 —— 而那是自由文本，
+# 没有 request id / token / 耗时 的结构化字段。
+#
+# **开之前先审了「会不会无限增长」，结论：不会。** 三道闸都在上游源码里（可复核）：
+#
+#   ① 总量上限  internal/reqlog/reqlog.go:519-520
+#        if it.path != w.path && (it.mtime.Before(cutoff) || total > w.cfg.MaxBytes) {
+#            if err := os.Remove(it.path); err == nil { total -= it.size }
+#      → 超过 MaxBytes 就删最老的；同时按 RetentionDays 删过期。
+#   ② 每分钟执行  reqlog.go:323/331   ticker := time.NewTicker(time.Second) → w.prune()
+#   ③ 单文件上限  reqlog.go:27/146/364  defaultFileMax = 16MB，写满就换分片，
+#      不会出现一个巨大文件。
+#   ④ 队列满不阻塞  reqlog.go:307-317  enqueue 走 select/default，满了只 dropped.Add(1)，
+#      **不会让日志写盘拖慢模型请求**。
+#
+# 上限 = 64MB（request_archive_max_mb），保留 7 天，两者取先到者。
+# 我们只写请求元数据（模型/账号标签/token/耗时/来源），不写提示词和响应正文。
+#
+# 为什么显式写满 4 个字段而不是只开开关：默认值在 Go 里（7 天 / 64MB），
+# 但「默认值」和「策略」是两件事 —— 上游改默认值时我们不该被动跟着变。
+# 显式写死，改的时候必须在 diff 里显形。
+#
+# 代价：data/requests/ 会开始长文件（最多 64MB）。它已在 .gitignore 的 data/ 下，不会入库。
+# 注意：归档段**改了要重启**才生效（cmd/server/config.go:594-598 的 RestartFields 会如实提示）。
+| setreal(["logging", "request_archive_enabled"]; true)
+| setreal(["logging", "request_archive_retention_days"]; 7)
+| setreal(["logging", "request_archive_max_mb"]; 64)
+# 目录留空 = 自动用 state_file 同级的 requests/（= data/requests）。
+# 不写死路径，这样改 state_file 时归档跟着搬，不会分叉到两个地方。
+| setreal(["logging", "request_archive_dir"]; "")
+
 # 可疑模型清单（读它的全是本仓脚本，见 setx 的注释）
 | setx(["model_suspects"]; {
     "glm-5.4": {
       "actual": "Doubao-Seed-Evolving",
-      "reason": "TRAE 服务端把 glm-5.4__max 路由到豆包（2026-12-05 实测：问「你是什么模型」3/3 次答「豆包」，对照组 glm-5.3 答「GLM」）。账单侧同样按 Doubao-Seed-Evolving 记名、按 6/30/1.2 计费。待验证：IDE 直连是否也是豆包。",
-      "detected_at": "2026-12-05"
+      "reason": "TRAE 服务端把 glm-5.4__max 路由到豆包（2026-12-05 实测：问「你是什么模型」3/3 次答「豆包」，对照组 glm-5.3 答「GLM」）。账单侧同样按 Doubao-Seed-Evolving 记名、按 6/30/1.2 计费。IDE 直连那条路未测（需要真机登录 IDE，本仓做不到）。",
+      "detected_at": "2026-12-05",
+      "confirmed_by": "模型自称 + 官方账单记名（26 号账号 197 条 Doubao 记录对应网关 196 条 glm-5.4-max，token 逐条相等）"
     },
     "minimax-m4": {
-      "actual": "豆包（自称，具体型号未确认）",
-      "reason": "2026-12-04T04 小时请求 136 次、失败 135 次、成功 1 次（不是「全失败」）；同小时 DeepSeek 成功率 99%，故非整池故障。2026-12-05 复测 3/3 次 200 但自称「豆包」——失败面未复现，路由到豆包这一面复现。失败那 135 次的错误码已不可考（日志 12-04 08:20 才开始记录）。",
-      "detected_at": "2026-12-05"
+      "actual": "Doubao-Seed-Evolving",
+      "reason": "**已由用户在官方账号中心亲眼确认**（2026-12-05 06:35）：把调用精确固定到 11142 号后打 3 次 cn:minimax-m4，账号中心里这 3 条记在 Doubao-Seed-Evolving 名下。另：2026-12-04T04 小时 136 次请求失败 135 次、成功 1 次（不是「全失败」，同小时 DeepSeek 成功率 99%，故非整池故障）；2026-12-05 复测 3/3 次 200 但自称「豆包」。失败那 135 次的错误码已不可考（日志 12-04 08:20 才开始记录）。",
+      "detected_at": "2026-12-05",
+      "confirmed_by": "官方账号中心账单记名（11142 号，2026-12-05 06:35:25~06:35:32，3 次调用全部记为 Doubao-Seed-Evolving）"
     }
   })

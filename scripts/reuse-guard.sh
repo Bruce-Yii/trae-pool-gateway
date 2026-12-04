@@ -272,6 +272,34 @@ else
       bad "scripts/build-patched.sh 与 upstream.lock 不一致（锁=${want_ps:0:16}… 实际=${got_ps:0:16}…）—— 改了补丁脚本必须跑 scripts/upstream-sync.sh --write 重建锁"
     fi
   fi
+
+  # 9c. 锁必须如实说「这个二进制是谁编的」。
+  #
+  # 2026-12-05 实测的漏洞：--write 每次都把 patchScriptSha256 刷成当前脚本、
+  # patches 也按当前脚本重建，但 builtSha256 只在二进制变了时才更新。
+  # 于是「改了 build-patched.sh 但没重建二进制」会写成一份自相矛盾的锁：
+  #   patchScriptSha256 = 新脚本 / patches = 126 条 / builtSha256 = 旧二进制（只含 124 条）
+  # 锁不报错、规则 9 只比哈希，谎报查不出来。
+  # 实测证据：磁盘二进制 strings 里找不到 T2a/S5d 的独有标记（maxWhy / __costMeta）。
+  #
+  # 现在 --write 会写 builtFromPatchScriptSha256 + binaryStale。这里只 warn 不 bad：
+  # 「改了补丁没重建二进制」是合法的工作中间态（重建要中断服务），
+  # 但必须显形 —— 否则读锁的人会以为磁盘二进制含全部补丁。
+  if [ -n "$want_ps" ]; then
+    stale="$(sed -n 's/.*"binaryStale"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' upstream.lock | head -1)"
+    built_from="$(sed -n 's/.*"builtFromPatchScriptSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' upstream.lock | head -1)"
+    if [ "$stale" = "true" ]; then
+      warn "锁标记 binaryStale=true：patches 清单描述的是**当前补丁脚本**，不是磁盘上这个二进制"
+      printf '      二进制由旧脚本编出（builtFrom=%.16s…，当前脚本=%.16s…）\n' "$built_from" "$want_ps"
+      printf '      要让两者一致：bash scripts/build-patched.sh（会重启网关，先确认可中断）\n'
+    elif [ -n "$built_from" ] && [ "$built_from" != "$want_ps" ]; then
+      bad "锁自相矛盾：builtFromPatchScriptSha256=${built_from:0:16}… 但 patchScriptSha256=${want_ps:0:16}… 且未标 binaryStale"
+    elif [ -n "$built_from" ]; then
+      ok "锁如实声明二进制由当前补丁脚本编出"
+    else
+      warn "锁里没有 builtFromPatchScriptSha256（老锁）—— 跑 upstream-sync.sh --write 补上"
+    fi
+  fi
 fi
 
 hdr "10. 守卫与策略未被静默改动"

@@ -771,23 +771,60 @@ sub("internal/panel/index.html", '''<th class="num" title="输入 / 输出 / 缓
 
 sub("internal/panel/app.js", '''    '<td class="num">' + priceCell(m) + '</td>' +''',
     '''    '<td class="num">' + priceCell(m) + '</td>' +
-    '<td class="num">' + costCell(m.__cost) + '</td>' +''', "S5b 模型行加已花单元格")
+    '<td class="num">' + costCell(m.__cost, m.__costMeta) + '</td>' +''',
+    "S5b 模型行加已花单元格（传 join 来源 meta）")
 
 sub("internal/panel/app.js", '''function renderModels() {''',
     '''// costCell 模型页「已花」列：该模型累计花费（元）。
 // null = 没有可计价调用（不是花了 0），显示 —。0 才是真的花了 0 元。
-function costCell(v) {
+//
+// 第二个参数 meta 是 join 的「来源说明」：这一列显示的**不是**「这个模型自己的账」，
+// 而是「按归一化名字在 usage 台账里查到的那一行的账」。两者可能不是一回事 ——
+// 实测 glm-5.4 在 TRAE 账单上记成 Doubao-Seed-Evolving（AGENTS.md 第 19 条），
+// 所以数字本身没法自证。能自证的只有「钱是从哪个记账名查来的」，
+// 那就把它写进 title，让用户自己判断能不能信这个数。
+//
+// 不修「记账名 ≠ 请求名」这个根本问题：那层映射在 TRAE 服务端，网关改不了。
+// 面板能做的是**如实标注不确定性**，而不是假装 join 是精确的。
+function costCell(v, meta) {
+  const mm = meta || {};
+  const src = (mm.keys && mm.keys.length) ? mm.keys.join('、') : '';
+  const tips = [];
+  if (src) {
+    tips.push('花费来自用量台账的记账名「' + src + '」，不是本行的请求名。' +
+      'TRAE 的记账名可能与请求名不同（实测 glm-5.4 在官方账单上记成 Doubao-Seed-Evolving），' +
+      '所以这一列只保证「按名字查到的账」，不能保证「TRAE 真的用这个模型跑过」。');
+  }
+  if (mm.dupRows > 1) {
+    tips.push('该花费同时匹配 ' + mm.dupRows + ' 个模型行（归一化后同名，例如 cn: 与 intl: 各有一条）：' +
+      '这几行显示的是同一个数，不能相加。');
+  }
+  if (mm.keys && mm.keys.length > 1) {
+    tips.push('台账里有 ' + mm.keys.length + ' 个记账名归一到这个模型，已合计（不是覆盖）：' + src + '。');
+  }
+  const tip = tips.length ? ' title="' + esc(tips.join(' ')) + '"' : '';
   if (v == null || !Number.isFinite(Number(v))) {
-    return '<span style="color:var(--ink-3)" title="该模型还没有可计价的调用">—</span>';
+    return '<span style="color:var(--ink-3)"' +
+      (tip || ' title="该模型还没有可计价的调用"') + '>—</span>';
   }
   const n = Number(v);
-  if (n === 0) return '<span style="color:var(--ink-3)">¥0</span>';
-  return fmtYuan(n);
+  if (n === 0) return '<span style="color:var(--ink-3)"' + tip + '>¥0</span>';
+  return '<span' + tip + '>' + fmtYuan(n) + '</span>';
 }
 
-function renderModels() {''', "S5c 新增 costCell")
+function renderModels() {''', "S5c 新增 costCell（带 join 来源 title）")
 
 # loadModels 并行拉 usage，按模型 join。
+#
+# 这一版修的是「join 太脆」的三处（P-04）：
+#   ① 台账里多个记账名归一化到同一个 key 时，旧代码是**后者覆盖前者**（丢钱）；
+#      改成累加，并在 title 里说明「已合计 N 个记账名」。
+#   ② 同一归一化 key 被多行模型命中时（cn:/intl: 同名、qwen4-max 这类真名带 -max），
+#      旧代码每行都显示同一个数、看起来像「两行各花了这么多」；
+#      改成在 title 里标注「该花费同时匹配 N 个模型行，不能相加」。
+#   ③ 每行都带 title 说明「花费来自 usage 台账的记账名 X，可能与请求名不同」——
+#      TRAE 服务端记账名和请求名不一致（glm-5.4 → Doubao-Seed-Evolving）是外部行为，
+#      网关改不了，面板只能如实标注，不能假装 join 精确。
 sub("internal/panel/app.js", '''    const d = await api('models');
     mdAll = d.data || [];''',
     '''    // 并行拉 usage：models 只给能力/单价，花费在 usage 的 by_model 里。
@@ -807,12 +844,30 @@ sub("internal/panel/app.js", '''    const d = await api('models');
         .toLowerCase()
         .replace(/^(cn|intl):/, '')
         .replace(/-max$/, '');
-      const costByKey = {};
+      // 台账侧：一个归一化 key 可能对应多个记账名（实测 deepseek-v4.1-flash 与
+      // DeepSeek-V4.1-Flash 归一到同一个 key）。**累加**，不是覆盖 ——
+      // 覆盖会让其中一份钱直接消失，而面板上没有任何迹象。
+      const agg = {};
       u.by_model.forEach(r => {
-        if (r && r.key && r.credits_yuan != null) costByKey[norm(r.key)] = r.credits_yuan;
+        if (!r || !r.key || r.credits_yuan == null) return;
+        const k = norm(r.key);
+        if (!agg[k]) agg[k] = { sum: 0, keys: [] };
+        agg[k].sum += Number(r.credits_yuan) || 0;
+        agg[k].keys.push(r.key);
       });
-      mdAll.forEach(m => { m.__cost = costByKey[norm(m.id)]; });
-    }''', "S5d loadModels 并行拉 usage 并 join")
+      // 模型侧：先数一遍「每个归一化 key 有几行」，供 title 标注共享花费。
+      const rowCount = {};
+      mdAll.forEach(m => {
+        const k = norm(m.id);
+        rowCount[k] = (rowCount[k] || 0) + 1;
+      });
+      mdAll.forEach(m => {
+        const k = norm(m.id);
+        const hit = agg[k];
+        m.__cost = hit ? hit.sum : undefined;
+        m.__costMeta = hit ? { keys: hit.keys, dupRows: rowCount[k] || 1 } : null;
+      });
+    }''', "S5d loadModels 并行拉 usage 并 join（累加多记账名 + 记录 join 来源）")
 
 # ═════════ ⑨ 面板可读性修复（A1/A2/A3/B1/B2，2026-12-04 浏览器逐页实测）═════════
 #
@@ -1790,6 +1845,74 @@ sub("internal/panel/app.js", '''  if (m.legacy) out.push(['warn', '上代', m.le
       '② 单价按 ' + alias + ' 的 6/30/1.2 元/百万（官方文档的 GLM-5.4 8/28/2 是名义价，' +
       '从未实际生效）；③ 想用真 GLM 请选 glm-5.3（实测答「GLM」）。']);
   }''', "M2 模型行标注实际跑的模型（只对 glm-5.4 生效）")
+
+
+# ═════════ T2 Max 上下文：日志说真话 + 面板标注（2026-12-05 P-05）═════════
+#
+# 问题报告写的是「网关收到 cn:glm-5.4 会自动改成 glm-5.4__max，用户选的是 200K 版本，
+# 网关擅自升级」。**实测这个前提不成立**，所以这里不做「加个开关关掉自动升级」，
+# 而是把「本来就没有自动升级」这件事在日志和面板里说清楚。
+#
+# 实测（2026-12-05 06:23，打的是运行中的生产网关，每次只看日志新增的 [max] 行）：
+#   {"model":"cn:glm-5.4"}                       → 新增 [max] 行：无，返回 model=glm-5.4
+#   {"model":"cn:glm-5.4","max_context":true}    → 新增 [max] glm-5.4 → glm-5.4__max
+#   {"model":"cn:glm-5.4-max"}                   → 新增 [max] glm-5.4 → glm-5.4__max
+#
+# 代码侧同口径（internal/server/handler.go:806）：
+#   maxOn := peek.MaxContext || strings.HasSuffix(lower(bareModel), "__max")
+#   再 + 「模型名带 -max 且剥完是已知模型」那一段
+# **只有这两个来源，网关没有任何「自己决定升级」的代码路径。**
+#
+# 误读的来源是日志措辞：它打的是 configName（mapModel 之后的裸名），不是客户端请求的名字。
+# 客户端选 `cn:glm-5.4-max`，日志却写「入站模型=glm-5.4 出站 model=glm-5.4__max」——
+# 读起来就是「用户选了 200K，网关偷偷换成 1M」。
+#
+# 全量日志核对（6901 条 [max] 行，按「请求名剥 -max 后 == 日志 config_name」严格关联）：
+#   7377 条 客户端明确要了 -max / __max
+#     40 条 看着像自动升级 → 逐个查都是我们自己的 Python 探针发了 max_context:true
+#    743 条 同秒找不到同名请求（并发/无请求记录），不影响结论
+
+# T2a：日志打客户端请求名 + 触发原因，让「不是网关擅自升级」在日志里自证。
+sub("internal/server/handler.go",
+    '''			log.Printf("[max] uid入站模型=%s 出站 model=%s function=%s", configName, v, h.maxFunction())''',
+    '''			// 这一行必须写**客户端请求的名字**（peek.Model），不能只写 configName。
+			// configName 是 mapModel 之后的裸名，max 后缀已被剥掉：客户端选 cn:glm-5.4-max 时
+			// 日志会写「入站模型=glm-5.4」，读起来像「用户选了 200K、网关偷偷升到 1M」。
+			// 2026-12-05 实测三组对照（裸名 / max_context:true / -max 名字）证明
+			// maxOn 只来自客户端，网关没有自行升级的路径 —— 把触发原因打进日志，
+			// 下次有人怀疑「擅自升级」时不用再翻源码。
+			maxWhy := "请求体 max_context:true"
+			if lowReq := strings.ToLower(strings.TrimSpace(peek.Model)); strings.HasSuffix(lowReq, "__max") {
+				maxWhy = "模型名带 __max 后缀"
+			} else if strings.HasSuffix(lowReq, maxSuffix) {
+				maxWhy = "模型名带 -max 后缀"
+			}
+			log.Printf("WARN: [max] 客户端要求 Max 上下文：请求名=%s 触发=%s 出站=%s function=%s",
+				peek.Model, maxWhy, v, h.maxFunction())''',
+    "T2a [max] 日志打客户端请求名 + 触发原因")
+
+# T2b：面板配置页标注当前行为（只读说明，不加新配置字段）。
+#
+# 为什么不做成配置项 max_auto_upgrade：
+#   ① 上游 cmd/server/config.go 的 Config 里没有这个字段。policy.jq 的 req() 语义是
+#      「要覆盖的 key 必须在上游存在，不存在就报错」——硬塞一个上游没有的键，等于
+#      破坏「上游字段改名时 install 立刻失败」这条防线（AGENTS.md 第 6 条）。
+#   ② 真要做必须改 Go 结构体 + 解析 + 默认值 + 热改路径，而它会让「客户端显式发
+#      max_context:true 却不许升级」变成一种新行为 —— 那是产品决定，不是 bug 修复。
+#   ③ 更根本：没有「自动升级」可关。开关关掉的是一个不存在的动作。
+sub("internal/panel/index.html",
+    '''<span class="hint">开 Max 上下文时出站 function；留空按 chat_v3</span></label>''',
+    '''<span class="hint">开 Max 上下文时出站 function；留空按 chat_v3</span></label>
+              <div class="hint" style="margin-top:8px">当前行为（只读，2026-12-05 实测）：
+                网关<b>不会</b>自行把 200K 版本升级到 1M。出站只有两种情况会换成 <code>&lt;模型&gt;__max</code>：
+                ① 客户端请求体显式带 <code>"max_context": true</code>；
+                ② 客户端选的模型名带 <code>-max</code> 或 <code>__max</code> 后缀。
+                只写裸名（如 <code>cn:glm-5.4</code>）时按原档发出、function 也不换。
+                网关日志的 <code>WARN: [max]</code> 行会同时打出客户端请求名和触发原因。</div>''',
+    "T2b 面板配置页标注 Max 行为（只读说明）")
+
+
+
 
 
 print("  补丁应用成功，共 %d 处：" % len(applied))

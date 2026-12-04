@@ -45,6 +45,75 @@ PORT="${TW2API_PORT:-7864}"
 ALIAS_PORT="${TW2API_ALIAS_PORT:-7865}"
 MODE="${1:-start}"
 
+# ── 网关日志轮转（P-09，2026-12-05）──────────────────────────────────────
+#
+# 问题：网关一直用 `>> data/tw2api.log` 追加，从不轮转。实测 12-04 08:20 装好、
+# 到 12-05 06:00 已经 2.9MB / 1.5 万行；照这个速度单文件会无限长下去，
+# 而**真正的痛点不是"文件太大"，是"早期的没了"**：12-05 排查时日志首行是
+# `2026/12/04 08:20:50 loaded 10 account(s)`，官方账单却从 11-30 开始 ——
+# 11-30 ~ 12-04 08:20 那段彻底不存在，对账只能靠猜。
+# （那段丢失的直接原因是 12-04 那次 install.sh 用 `>` 重建了文件，见 install.sh:276。
+#  轮转解决的是"以后别再把历史全丢在一次重装里"，不是"把已丢的找回来"。）
+#
+# 规则（启动前跑，不碰运行中的进程 —— 追加写模式下改名后原 fd 仍指向旧 inode，
+# 所以即便网关正在跑也不会写丢，但为清晰起见只在启动前调用）：
+#   · > 50MB → 改名成 data/tw2api.log.YYYYmmdd-HHMMSS
+#   · 只保留最近 5 个归档，更老的删掉
+#
+# 为什么是 50MB 而不是按天：本机流量是脉冲式的（一次长会话几百 MB token 但只有几行日志），
+# 按天轮转会产生大量几乎空的文件；按大小轮转才和"文件大到不方便打开"这件事对齐。
+# 50MB ≈ 当前增速的 2 周，5 个归档 ≈ 10 周历史，足够覆盖一次月度对账。
+LOG_ROTATE_BYTES="${TW2API_LOG_ROTATE_BYTES:-52428800}"   # 50MB
+LOG_KEEP="${TW2API_LOG_KEEP:-5}"
+
+rotate_gateway_log() {
+  local log="data/tw2api.log"
+  [ -f "$log" ] || return 0
+
+  # stat 在 Linux / macOS 上参数不同；取不到大小就跳过，不猜。
+  local size
+  size="$(stat -c '%s' "$log" 2>/dev/null || stat -f '%z' "$log" 2>/dev/null || echo '')"
+  case "$size" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+
+  if [ "$size" -lt "$LOG_ROTATE_BYTES" ]; then
+    return 0
+  fi
+
+  local stamp dest
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  dest="data/tw2api.log.$stamp"
+  # 同一秒内连轮转两次会撞名（mv 会静默覆盖旧归档，等于删掉一份历史）。
+  local n=1
+  while [ -e "$dest" ]; do
+    dest="data/tw2api.log.$stamp-$n"
+    n=$((n + 1))
+  done
+
+  if mv "$log" "$dest" 2>/dev/null; then
+    printf '日志轮转：%s（%s 字节）→ %s\n' "$log" "$size" "$dest"
+  else
+    # 轮转失败不该阻止启动：日志写不进去比服务起不来轻得多。
+    printf '[!] 日志轮转失败（%s 可能被占用），继续启动\n' "$log" >&2
+    return 0
+  fi
+
+  # 只留最近 LOG_KEEP 个归档。按文件名里的时间戳排序（= 按时间），不是按 mtime ——
+  # mtime 在拷贝/解包/备份恢复后会全部变成"现在"，按它删会把最老的当成最新的。
+  local archives
+  archives="$(ls -1 data/tw2api.log.* 2>/dev/null | sort -r || true)"
+  [ -n "$archives" ] || return 0
+  local i=0 f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    i=$((i + 1))
+    if [ "$i" -gt "$LOG_KEEP" ]; then
+      rm -f -- "$f" 2>/dev/null && printf '日志清理：删除旧归档 %s（只保留最近 %s 个）\n' "$f" "$LOG_KEEP"
+    fi
+  done <<< "$archives"
+}
+
 # macOS 由 launchd 托管（install.sh 装好 plist）。本脚本依赖 setsid（util-linux，macOS 没有）
 # 和 ss（Linux 专有），在 Mac 上跑只会启动第二个 tw2api 抢 7864，跟 KeepAlive 互相打架。
 if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
@@ -113,6 +182,9 @@ esac
 
 # 网关本体：7864（面板 /panel 与 API /v1）
 if [ -z "$(gw_pids)" ]; then
+  # 只在真的要拉起新进程时轮转：--status / --restart 的 stop 阶段不轮转，
+  # 避免"杀进程时顺手把日志搬走"让运维找不到刚发生的崩溃现场。
+  rotate_gateway_log
   setsid nohup "$LOCAL_DIR/app/tw2api" -config "$LOCAL_DIR/config/config.json" >> data/tw2api.log 2>&1 < /dev/null &
   disown || true
   sleep 3

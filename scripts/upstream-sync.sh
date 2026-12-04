@@ -24,6 +24,19 @@ VERSION="$(grep -E '^TW2API_VERSION=' .env.example | cut -d= -f2 | tr -d '"'\'''
 echo "上游版本：$VERSION"
 
 # 我们覆盖的字段清单 —— 必须与 config/policy.jq 保持一致
+#
+# ⚠ 这个清单只收 **config.example.json 里真的存在** 的字段：--write 会逐个核对，
+#   缺一个就 die。所以 policy.jq 里另外两种写法的字段**故意不在这里**：
+#
+#   setx    → 本仓自有字段（model_suspects），网关不消费，只有本仓脚本读。
+#   setreal → 上游真实消费、但 example 里没列出的字段（logging.request_archive_*，
+#             见 cmd/server/config.go:132-137 的结构体）。它们**进不了**这个清单，
+#             因为 example 里没有 → 加进来会让 --write 直接失败。
+#
+#   代价说清楚：这两族字段不在锁的 policyFields 里，也就没有「上游改名就报错」的保护。
+#   升级上游后手工核一次：
+#     grep -c 'RequestArchiveEnabled' work/upstream-src/cmd/server/config.go   # 期望 ≥ 2
+#   变成 0 就说明字段改名了，policy.jq 那块已静默失效。
 PATHS=(
   "api_key"
   "listen"
@@ -85,6 +98,10 @@ if [ "$MODE" = "--write" ]; then
   # 不能顺手抹掉「我们放宽了什么」的声明。抹掉 = 放宽证据消失 = 没人知道跑的不是官方产物。
   # 这个 bug 已经发生过两次（2026-12-04 两次 --write 各抹一次），修好必须提交。
   PRESERVED_SB="$(jq -c '.sourceBuild // null' "$LOCK" 2>/dev/null || echo null)"
+  # 先把「锁里原本记的二进制哈希」留一份。下面第 103-110 行会就地刷新 builtSha256，
+  # 之后再读 .builtSha256 拿到的是**新值**，拿它判断「二进制有没有变」永远相等 ——
+  # 我第一版就是这么写的，结果「二进制已重建」也被判成 stale（沙箱实测复现）。
+  ORIG_BUILT="$(printf '%s' "$PRESERVED_SB" | jq -r '.builtSha256 // ""')"
   if [ "$PRESERVED_SB" != "null" ]; then
     echo "保留既有 sourceBuild 声明（$(printf '%s' "$PRESERVED_SB" | jq -r '.patches | length') 条补丁）"
     if [ -x app/tw2api ]; then
@@ -104,15 +121,72 @@ if [ "$MODE" = "--write" ]; then
 # 修法：每次 --write 都从 build-patched.sh 提取所有 sub() 的标签，重写 patches。
 if [ -f scripts/build-patched.sh ]; then
   CURP="$(sha scripts/build-patched.sh)"
+  # ── 2026-12-05 修：--write 会写出**自相矛盾的锁**（已实测复现）
+  #
+  # 原逻辑：patchScriptSha256 每次都刷成当前脚本哈希、patches 也重建，
+  # 但 builtSha256 只在「二进制哈希变了」时才更新。于是「改了 build-patched.sh
+  # 却没重建二进制」这个最常见的工作状态会被写成：
+  #
+  #   patchScriptSha256 = 新脚本      ← 说"补丁来自这个脚本"
+  #   patches           = 126 条      ← 说"含 126 条补丁"
+  #   builtSha256       = 旧二进制    ← 实际只编了 124 条
+  #
+  # 锁本身不报错，守卫第 9 条也只比哈希、不看这个组合，所以**谎报不会被发现**。
+  # 实测（2026-12-05）：磁盘二进制 strings 里找不到 `__costMeta` / `maxWhy`，
+  # 证明它确实不含 T2a/T2b/S5d 这几条 —— 锁若写 126 条就是假话。
+  #
+  # 修法：显式记下「这个二进制是用哪个版本的脚本编的」，两者不一致就打 binaryStale，
+  # 并在 stderr 大声提示。宁可让锁难看，也不让它说假话。
+  # 修法：把「这个二进制由哪个版本的补丁脚本编出」记成**独立字段**
+  # builtFromPatchScriptSha256，陈旧性只由它和当前脚本比。
+  #
+  # ⚠ 别用「patchScriptSha256 变了没有」来判断：--write 每次都把它刷成当前脚本，
+  #   所以跑第二次时它已经等于当前脚本，"stale" 就会被擦掉 —— 而二进制其实还没重建。
+  #   沙箱实测复现过这个二次擦除。判据只能是「磁盘二进制哈希变了没有」+ 持久字段。
+  ORIG_BUILT_FROM="$(printf '%s' "$PRESERVED_SB" | jq -r '.builtFromPatchScriptSha256 // ""')"
+  OLD_PATCH_SHA="$(printf '%s' "$PRESERVED_SB" | jq -r '.patchScriptSha256 // ""')"
+  # 「二进制有没有变」必须拿**改之前**的哈希比（ORIG_BUILT），不能用 .builtSha256 ——
+  # 那个字段在上面已经被刷成当前磁盘哈希了。
+  BIN_CHANGED=1
+  if [ -x app/tw2api ] && [ -n "$ORIG_BUILT" ]; then
+    [ "$(sha app/tw2api)" = "$ORIG_BUILT" ] && BIN_CHANGED=0
+  fi
+  if [ "$BIN_CHANGED" = "1" ]; then
+    # 二进制变了 = 刚重建过 → 由当前脚本编出。
+    # ⚠ 显式用 $CURP：`.patchScriptSha256` 在下面才被刷成 $CURP，此时还是旧值。
+    BUILT_FROM="$CURP"
+  elif [ -n "$ORIG_BUILT_FROM" ]; then
+    # 二进制没变 → 沿用**上一次记下的来源**，不要用当前脚本覆盖。
+    BUILT_FROM="$ORIG_BUILT_FROM"
+  else
+    # 老锁没有这个字段：二进制没变，编出它的只可能是锁里记的那个脚本。
+    BUILT_FROM="${OLD_PATCH_SHA:-$CURP}"
+  fi
+  PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$BUILT_FROM" \
+    '.builtFromPatchScriptSha256 = $s')"
+  if [ "$BUILT_FROM" != "$CURP" ]; then
+    PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c '.binaryStale = true')"
+    printf '\033[1;33m[!]\033[0m 补丁脚本已改，但 app/tw2api 没有重建 —— 锁会标记 binaryStale=true。\n' >&2
+    printf '    patches 清单描述的是**当前脚本**，不是磁盘上这个二进制。\n' >&2
+    printf '    要让两者一致：bash scripts/build-patched.sh（会重启网关，先确认可以中断）。\n' >&2
+  else
+    PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c 'del(.binaryStale)')"
+  fi
   PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CURP" '.patchScriptSha256 = $s')"
   # 从 build-patched.sh 提取每条 sub() 的标签（最后一个参数），重建 patches 列表。
   # 标签形如 `sub("internal/panel/app.js", '''...''', '''...''', "R28a sCheckin 判空")`
   # 用 python 提取比 grep 稳（锚点里可能含引号和换行）。
+  #
+  # ⚠ 2026-12-05 修：原正则 `sub\("([^"]+)",(.*?),\s*"([^"]+)"\s*\)` 非贪婪，
+  # 会被**补丁正文里**的 `, "xxx")` 骗到。实测 T2a 的正文有
+  #   strings.HasSuffix(lowReq, "__max") {
+  # 于是标签被提取成 `__max`，锁里就少了一条真标签、多了一条假标签。
+  # 加 `[ \t]*$`（要求标签在行尾）后恢复正常 —— 本文件里每条 sub() 的标签都独占行尾。
   PATCHES_JSON="$(python3 - scripts/build-patched.sh <<'PYEOF'
 import io, json, re, sys
 src = io.open(sys.argv[1], encoding="utf-8").read()
-# 匹配 sub("文件", ... , "标签")  —— 标签是最后一个字符串参数
-pat = re.compile(r'sub\(\s*"([^"]+)"\s*,(.*?),\s*"([^"]+)"\s*\)', re.S)
+# 标签必须落在行尾，避免被补丁正文里的 `, "…")` 抢占（见上面的注释）。
+pat = re.compile(r'sub\(\s*"([^"]+)"\s*,(.*?),\s*"([^"]+)"\s*\)[ \t]*$', re.S | re.M)
 out = []
 for m in pat.finditer(src):
     f, _body, label = m.group(1), m.group(2), m.group(3)
