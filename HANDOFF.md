@@ -1,0 +1,204 @@
+# 交付说明（给接手的人看）
+
+这份文档面向**第一次拿到这个仓库的人**。目标：30 分钟内在一台干净的 Linux 服务器上跑起来。
+
+> 项目定位：自用级 Trae 号池网关。只服务本机 / 内网的几个人，不对外、不分发 Key。
+
+---
+
+## 一、这是什么
+
+一句话：**把多个 Trae 账号聚合成一个 OpenAI 兼容的 API 端点**，并解决企业租户网关的两个硬问题（`session_id` 缺失、面板不显示金额）。
+
+```
+你的客户端（DSH / Cherry Studio / Claude Code）
+        │  OpenAI 格式请求
+        ▼
+127.0.0.1:7864   app/tw2api（Go 单二进制）
+        │  补 session_id、选号、粘性、缓存
+        ▼
+console.enterprise.trae.cn（TRAE 官方）
+```
+
+端口只有一个：**7864**。`/panel/` 是管理面板，`/v1/` 是 API。
+
+> 历史遗留：曾经有 7865（session_id 注入壳）和 7866（面板代理）两个 Python 进程。
+> **已全部编进二进制**，不再需要。如果你看到旧文档提到它们，那是过时的。
+
+---
+
+## 二、五分钟跑起来
+
+### 前置条件
+
+| 依赖 | 说明 |
+|---|---|
+| Linux x86_64 | 服务器 / WSL 都行。macOS 见 `docs/02c-deploy-mac.md` |
+| `curl jq openssl tar` | `sudo apt install -y curl jq openssl tar` |
+| Python 3.8+ | 只有 `cost_report.py`（命令行对账工具）需要，可选 |
+
+**不需要 Go**——除非你要自己编译带补丁的二进制（见第四节）。
+
+### 步骤
+
+```bash
+# 1. 拿仓库
+git clone <这个仓库> /opt/trae-pool-gateway
+cd /opt/trae-pool-gateway
+
+# 2. 准备二进制（二选一）
+#    2a. 从发布方拿到 app/tw2api 直接放进去（推荐，省 5 分钟）
+mkdir -p app && cp /path/to/tw2api app/tw2api && chmod +x app/tw2api
+
+#    2b. 或者自己编译（需要 Go 1.26.10+）
+bash scripts/build-patched.sh
+
+# 3. 安装（生成 config、装 systemd 单元、起服务）
+bash scripts/install.sh
+
+# 4. 验收
+bash scripts/healthcheck.sh
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/healthz   # 期望 200
+```
+
+### 加账号
+
+```bash
+# 打开面板（本机浏览器）
+http://127.0.0.1:7864/panel/
+```
+
+面板里点「添加账号」，按提示用浏览器登录一个 Trae 账号。**账号凭证只落在 `auths/`，不入库。**
+
+---
+
+## 三、你会看到什么
+
+面板五个页面：
+
+| 页面 | 显示什么 |
+|---|---|
+| **账号池** | 每个号的余额 / 总额（`¥14.00 / ¥40.00`）、状态、用量、最近成功 |
+| **模型** | 27 个模型（`-max` 变体已合并，同价留上下文大的）、单价、已花 |
+| **用量** | 请求数、token、缓存命中率、估算费用 |
+| **配置** | 服务 / 排程 / 冷却 / 选号 / 会话粘性 / 上游 / 日志 / 计费口径（只读） |
+| **运行日志** | 每条请求的结果、耗时、token、费用、请求 ID |
+
+### 金额是怎么算的
+
+**唯一公式**（官方原文）：
+
+```
+费用 = (输入 − 缓存命中) × 输入单价
+     + 输出 × 输出单价
+     + 缓存命中 × 缓存单价
+再 × 0.5（套餐内限时 5 折，官方实现是逐项 token 四舍五入折半）
+```
+
+**单价表**：`scripts/cost_report.py` 的 `PRICE`（25 条官方刊例价），
+和 Go 侧 `internal/usage/pricing.go` 的 `officialPricesCNY` **逐条一致**。
+`build-patched.sh --verify` 会断言这一点。
+
+**额度口径**：每席位 `¥40.00`（官方「基础会话总限额」）。
+面板显示 `余额 / 总额`，超支会标红。
+
+**边界**：只统计**经过本网关**的流量。IDE 直连和补全不经过，所以不等于官方账单。
+
+---
+
+## 四、二进制为什么带补丁
+
+`app/tw2api` 是从 `misakano7545/traework2api-panel` 的 `v2026.11.25.1753` 源码编译的，
+编译前打了 **114 处文本替换**（`scripts/build-patched.sh`）。
+
+**为什么必须打补丁**（不是偏好，是硬需求）：
+
+| 补丁 | 不改会怎样 |
+|---|---|
+| `payload.go` 补 `session_id` | 企业租户网关直接回 4001，**所有请求失败** |
+| `index.go` 本机免登录 | 每次打开面板都要手输 API Key |
+| `panel.go` + `app.js` 费用列 | 面板只显示积分（不参与扣费），看不到花了多少钱 |
+| `pricing.go` 官方价表 | 主力模型 `DeepSeek-V4.1-Flash-1017` 查不到价，费用显示 `—` |
+
+**补丁是文本替换，不是 fork**：每次编译都从钉死的 tag 重新 clone 源码再打补丁。
+上游升级时补丁失配 → `build-patched.sh --verify` **报错**，不会静默失效。
+
+**哈希锁定**：`upstream.lock` 记录 `builtSha256` + `patchScriptSha256` + 114 条 patch 清单。
+`scripts/reuse-guard.sh` 第 9 条会核对磁盘二进制与锁是否一致。
+
+---
+
+## 五、日常运维
+
+```bash
+bash scripts/healthcheck.sh          # 健康检查（服务/池子/策略）
+bash scripts/pool-guard.sh           # 策略不变量校验（改配置后必跑）
+bash scripts/reuse-guard.sh          # 复用纪律（10 条硬规则）
+bash scripts/backup.sh               # 打包 auths/data/config，保留 14 份
+python3 scripts/cost_report.py       # 命令行费用报表
+```
+
+**改配置后**：`pool-guard.sh` 必须通过，否则说明改坏了策略。
+
+**上游升级**：`scripts/upstream-sync.sh` 看契约 → 改 `.env` 的版本 → `--write` 重建锁 → `install.sh`。
+
+---
+
+## 六、这个仓库里有什么 / 没什么
+
+### 有
+
+```
+scripts/    18 个脚本（安装、守卫、构建、备份、报表）
+docs/       24 篇部署与运维文档（另有 169 篇官方文档副本在 docs/upstream/）
+config/     policy.jq（策略补丁，install.sh 会把它应用到 config.json 上）
+tests/      场景矩阵 15 条（install/healthcheck 改动必须跑）
+deploy/     systemd 单元 + launchd plist 示例
+upstream.lock  上游版本与哈希锁定
+```
+
+### 没有（正常）
+
+```
+app/tw2api      二进制不入库（1.9MB → 9.7MB，走 Release 或手工传）
+auths/          账号凭证不入库
+config/config.json  安装时生成，里面有 api_key
+data/           运行时数据
+.env            只有 .env.example，复制一份改
+```
+
+---
+
+## 七、已知限制
+
+| 限制 | 说明 |
+|---|---|
+| **只有 Linux x86_64 验证过** | macOS 路径实现了但没在真机跑过（`docs/02c-deploy-mac.md`） |
+| **企业号需要企业管理员权限才能加** | 个人号走不了企业网关，缓存不会命中 |
+| **签到默认关闭** | 企业号签到会暴露「一窝号在同一台机器」，且积分不参与扣费 |
+| **金额是估算** | 只算经过网关的流量，不等于官方账单 |
+| **补丁依赖上游 DOM 结构** | 上游改 `app.js` 的 `credCell` 或表头文字，补丁会失配（`--verify` 会报） |
+
+---
+
+## 八、遇到问题
+
+1. `docs/11-troubleshooting.md` —— 按报错码和现象索引
+2. `bash scripts/healthcheck.sh` —— 先看它说什么
+3. 服务起不来看 `data/tw2api.log` 和 `journalctl -u trae-pool-gateway -n 50`
+
+**最常见的两个坑**：
+
+- **端口不通**：`config.json` 的 `listen` 必须是 `127.0.0.1:7864`（`policy.jq` 会强制）。绑 `0.0.0.0` 会被 `pool-guard.sh` 拒绝。
+- **所有请求 4001**：二进制没打 `session_id` 补丁。用发布方给的二进制，或自己 `build-patched.sh`。
+
+---
+
+## 九、给接手者的一句话
+
+**这个项目的所有设计决定都是被具体故障打出来的**，不是拍脑袋。
+
+`docs/04-risk.md` 写了为什么某些事**不做**（代理池、指纹伪造、批量登录），
+`docs/12-billing.md` 写了金额怎么算、为什么这么算。
+
+**改之前先读这两份。**

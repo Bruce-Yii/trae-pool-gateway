@@ -95,10 +95,37 @@ if [ "$MODE" = "--write" ]; then
         PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CUR" '.builtSha256 = $s')"
       fi
     fi
-    if [ -f scripts/build-patched.sh ]; then
-      CURP="$(sha scripts/build-patched.sh)"
-      PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CURP" '.patchScriptSha256 = $s')"
-    fi
+# ── 修 upstream-sync.sh：patches 列表从 build-patched.sh 自动提取，不再手工维护
+#
+# 问题：--write 只「保留」既有 sourceBuild.patches，从不重新生成。
+# 结果：加了 100 处补丁后，锁里还是早期那 13 条 —— 守卫检查哈希但不检查清单，
+# 这是盲区（用户把仓库交给别人时，别人看到 13 条会以为只改了 13 处）。
+#
+# 修法：每次 --write 都从 build-patched.sh 提取所有 sub() 的标签，重写 patches。
+if [ -f scripts/build-patched.sh ]; then
+  CURP="$(sha scripts/build-patched.sh)"
+  PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --arg s "$CURP" '.patchScriptSha256 = $s')"
+  # 从 build-patched.sh 提取每条 sub() 的标签（最后一个参数），重建 patches 列表。
+  # 标签形如 `sub("internal/panel/app.js", '''...''', '''...''', "R28a sCheckin 判空")`
+  # 用 python 提取比 grep 稳（锚点里可能含引号和换行）。
+  PATCHES_JSON="$(python3 - scripts/build-patched.sh <<'PYEOF'
+import io, json, re, sys
+src = io.open(sys.argv[1], encoding="utf-8").read()
+# 匹配 sub("文件", ... , "标签")  —— 标签是最后一个字符串参数
+pat = re.compile(r'sub\(\s*"([^"]+)"\s*,(.*?),\s*"([^"]+)"\s*\)', re.S)
+out = []
+for m in pat.finditer(src):
+    f, _body, label = m.group(1), m.group(2), m.group(3)
+    out.append(f + ": " + label)
+print(json.dumps(out, ensure_ascii=False))
+PYEOF
+)"
+  if [ -n "$PATCHES_JSON" ] && [ "$PATCHES_JSON" != "[]" ]; then
+    N="$(printf '%s' "$PATCHES_JSON" | jq 'length')"
+    echo "从 build-patched.sh 提取到 $N 条补丁，重建 patches 列表"
+    PRESERVED_SB="$(printf '%s' "$PRESERVED_SB" | jq -c --argjson p "$PATCHES_JSON" '.patches = $p')"
+  fi
+fi
   fi
 
   jq -n \
