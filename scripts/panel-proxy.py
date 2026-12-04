@@ -151,7 +151,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(out)
                 return
             auto = (AUTOLOGIN_PATCH % json.dumps(key)) if key else ""
-            out = (text + "\n" + auto).encode("utf-8")
+            # 补丁必须注入在**文件最前面**，不能追加到末尾。
+            #
+            # 上游 app.js 第 2146 行是 `document.addEventListener('DOMContentLoaded', boot)`，
+            # boot() 里会调 storedKey() 读 localStorage。原来把补丁追加在文件末尾
+            # （第 2149 行之后），执行顺序是「先注册 boot，再写 localStorage」——
+            # DOMContentLoaded 可能在补丁执行前就触发，于是读到的还是空 key，
+            # 面板照样弹「输入 API Key」。
+            #
+            # 前置注入后，localStorage 在 app.js 任何代码执行前就已写好。
+            # 'use strict' 必须保持在第一行（它在字符串里），所以插在它之后。
+            if text.startswith("'use strict';"):
+                out_text = "'use strict';\n" + auto + "\n" + text[len("'use strict';"):]
+            else:
+                out_text = auto + "\n" + text
+            out = out_text.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript; charset=utf-8")
             self.send_header("Content-Length", str(len(out)))

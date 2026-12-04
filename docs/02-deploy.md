@@ -102,7 +102,7 @@ sudo ./scripts/harden.sh
 **一个一个来，间隔几分钟。** 面板地址是 **`/panel/`**（根路径是 404，已实测）：
 
 ```
-http://127.0.0.1:7864/panel/
+http://127.0.0.1:7866/panel/
 ```
 
 面板 → 添加账号 → **先选区域**：`国内版`（www.trae.cn，手机号登录）/ `国际版`（www.trae.ai，邮箱密码登录）。
@@ -140,7 +140,7 @@ Model    : 先填 glm-5.2，再接模型列表
 
 - [ ] `sudo systemctl status trae-pool-gateway` 是 active
 - [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/healthz` = 200
-- [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/panel/` = 200
+- [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7866/panel/` = 200
 - [ ] 不带 Key 调 `/v1/chat/completions` = 401
 - [ ] `ss -ltn | awk 'NR>1{print $4}' | grep 7864` 只有 `127.0.0.1:7864`
 - [ ] `./scripts/healthcheck.sh` 全绿（池子空时是警告，不是错误）

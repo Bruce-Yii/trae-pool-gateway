@@ -51,6 +51,18 @@ foreach ($p in @(7864,7865,7866)) {
 
 16. **`credits` 与金额不可换算**：上游 `internal/pool/pool.go` 明文写「两种单位不可换算，任何把它们相加/比较的地方都是 bug」。`credits`/`credits_limit` 是积分，`basic_usage`/`basic_usage_limit` 是额度（国内元、国际美元）。面板按口径分显示，禁止任何 `credits × 汇率` 换算。
 
+17. **不许单用「上游」这个词**：它在本项目里指过四种不同的东西，导致反复沟通成本。一律写具体名称：
+
+| 不写 | 写 |
+|---|---|
+| 上游仓库 | `misakano7545/traework2api-panel`（要指名就说全名） |
+| 上游二进制 | `app/tw2api` |
+| 上游面板 | `internal/panel/app.js`（面板前端） / `internal/panel/panel.go`（面板后端） |
+| 上游 API / 官方 | **TRAE 官方**（`console.enterprise.trae.cn`）——唯一真正的外部依赖 |
+
+**关键认知**：`app/tw2api` 是**我们自己编译的代码**（源码级补丁，想改就改），不是不可碰的第三方服务。
+中间那层不是「上游」，是构建产物。只有 TRAE 官方才是真正的外部依赖。
+
 ## 本项目的坑
 
 - **克隆后第一件事**：`./scripts/install-hooks.sh`。pre-push 钩子会在每次推送前跑 `reuse-guard` + `smoke`，不过就拒绝推送。没装钩子 = 只剩 CI 一道闸。
