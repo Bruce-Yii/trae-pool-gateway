@@ -885,7 +885,9 @@ sub("internal/panel/app.js",
 
 sub("internal/panel/app.js",
     '''let checkinState = {};''',
-    '''// disabledReason 已禁用账号的「为什么」：[可见短标签, 悬停说明]。
+    '''let checkinState = {};
+
+// disabledReason 已禁用账号的「为什么」：[可见短标签, 悬停说明]。
 //
 // reason 由 pool.go 写入、panel.go 透传；空值不编理由（见上面 B1 的注释）。
 function disabledReason(a) {
@@ -903,9 +905,7 @@ function disabledReason(a) {
       '；额度用尽后上游会拒服务（实测 code=4220）'];
   }
   return ['原因未知', '池状态里没有 reason 字段（老版本或手工改的 state.json）；点「启用」可恢复选号'];
-}
-
-let checkinState = {};''',
+}''',
     "B1b 新增 disabledReason")
 
 # ── B2（S3）账号表「额度」列可点击排序 ──
