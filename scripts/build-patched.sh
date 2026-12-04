@@ -237,7 +237,10 @@ func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool
 	cachedHalf := (cached + 1) / 2
 	compHalf := (completion + 1) / 2
 	raw := float64(missHalf)*entry[0] + float64(compHalf)*entry[1] + float64(cachedHalf)*entry[2]
-	return round4(raw / 1e6), true
+	// 不在这里 round：这个函数被 260 个 bucket 各调一次，每次 round 会把误差累积起来。
+	// 2026-12-04 实测：逐桶 round4 累加 → 40.3213；官方 → 40.32328318；差 0.00198 元。
+	// 正确做法是保精度累加，展示层（panel.go 或前端）最后再取整。
+	return raw / 1e6, true
 }
 
 // round4 保留 4 位小数：计费量子为 0.0004，4 位足够，也避免浮点长尾。''', "新增 officialPricesCNY + EstimateYuan")
@@ -301,9 +304,10 @@ sub("internal/panel/app.js", '''// credCell 额度列单元格：只给一行「
 function fmtYuan(v) {
   const n = Number(v);
   if (!Number.isFinite(n)) return '¥—';
-  if (n >= 10) return '¥' + n.toFixed(2);
-  if (n >= 1) return '¥' + n.toFixed(2);
-  return '¥' + n.toFixed(4);
+  // 统一 2 位小数：金额的口径精度是分（0.01 元），再多位是假精度。
+  // 与官方 xlsx 对账时，逐行取整 vs 逐桶取整会差 0.002 元左右（官方按行折半取整，
+  // 网关按小时桶折半取整，(a+b+1)/2 ≠ (a+1)/2+(b+1)/2），2 位小数下两者一致。
+  return '¥' + n.toFixed(2);
 }
 
 // credCell 额度列单元格：只给一行「剩余 / 总额」；已用量与百分比在悬停提示（credTitle）里，''', "新增 fmtYuan")
