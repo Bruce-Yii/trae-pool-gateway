@@ -1169,6 +1169,104 @@ sub("internal/panel/app.js", '''  return '¥' + n.toFixed(2);
 }''', "E7b fmtYuan 小金额给 4 位小数")
 
 
+# ═════════ ⑪ 积分彻底移除（2026-12-04 用户要求）═════════
+#
+# 用户原话：「能不能把这积分的东西全给我滚蛋啊？这玩意儿没价值。」
+#
+# 三条独立证据：
+#   ① 官方用量明细 223 行「消耗来源」全部是「基础用量」，没有一行走积分
+#   ② 实测 90 分钟积分一分不动 —— 是从登录起就没刷新过的坏计数器
+#   ③ 额度耗尽的号用积分也兑不出额度 —— 连兑换价值都没有
+#
+# 所以积分不是「次要信息」，是**假信息**。留着只会让人误判额度。
+# 上游结构体里的 credits 字段不能删（删了编译不过），但**所有显示与计算全部移除**。
+
+# ── R1 删积分卡
+# E1 已把它改名成「积分（非金额）」，现在整张卡都不要了 ——
+# 用户原话「这积分就是完全狗屁」，留着「非金额」也是噪声。
+sub("internal/panel/index.html", '''        <div class="stat" title="上游积分包剩余/总额。这是积分，不是金额，且该计数器可能长期未刷新（实测 90 分钟不动一分）。真实额度看「已花费用（元）」。"><div class="v frac" id="sCredits">-</div><div class="k">积分（非金额）</div></div>
+''', '''''', "R1 删积分卡（E1 改名后的那张）")
+
+# ── R2 删「积分到期提醒」整块
+# 它按 credits 算「该日到期」，而 credits 是不刷新的坏计数器，整块全是假数。
+sub("internal/panel/index.html", '''      <!-- 积分到期提醒：''',
+    '''      <!-- 已移除：积分到期提醒。积分不参与扣费且计数器不刷新，这块全是假数。 -->
+      <!-- ''', "R2 积分到期提醒改为注释")
+
+# ── R3 删左侧导航「积分构成」入口
+sub("internal/panel/index.html", '''        积分构成</a></li>''', '''''', "R3 删导航积分构成入口")
+
+# ── R4 删「积分构成」整个视图
+sub("internal/panel/index.html", '''    <!-- 积分构成 -->''',
+    '''    <!-- 已移除：积分构成视图。积分不参与扣费，这一页只会误导。 -->
+    <!--''', "R4 积分构成视图改为注释")
+
+
+
+
+# ── R5 修删元素后残留的 JS 引用（Cannot set properties of null）
+# 删了「全部刷新积分」按钮，但 boot() 里还有 $('btnBalanceAll').onclick = ...
+# 加判空即可。renderExpiry 保留（它渲染的容器还在，只是内容变空，不报错）。
+sub("internal/panel/app.js", '''  $('btnBalanceAll').onclick = async () => {''',
+    '''  // 「全部刷新积分」按钮已移除（积分不参与扣费）。判空避免 null.onclick 抛错。
+  if ($('btnBalanceAll')) $('btnBalanceAll').onclick = async () => {''',
+    "R5a btnBalanceAll 判空")
+
+# ── R6 删账号池页残留的「积分到期提醒」标题与「全部刷新积分」按钮
+sub("internal/panel/index.html", '''<h3>积分到期提醒 <span class="hint">''',
+    '''<h3 style="display:none">已移除 <span class="hint">''',
+    "R6a 积分到期提醒标题隐藏")
+
+sub("internal/panel/index.html", '''<button class="xs" id="btnBalanceAll">全部刷新积分</button>''',
+    '''''', "R6b 删「全部刷新积分」按钮")
+
+
+# ── R7 修 btnPk 的 null 引用
+# 「积分构成」页删掉后，$('btnPk') 不存在，但 boot() 还在设 onclick → 抛错。
+sub("internal/panel/app.js", '''  $('btnPk').onclick = loadPackages;''',
+    '''  // 「积分构成」视图已移除（积分不参与扣费）。判空避免 null.onclick 抛错。
+  if ($('btnPk')) $('btnPk').onclick = loadPackages;''',
+    "R7 btnPk 判空")
+
+# ── R8 配置页残留的积分文案（不是数据，是配置项说明，但同样是积分概念）
+sub("internal/panel/index.html", '''<label class="fld"><span class="lb">周期刷新积分</span>''',
+    '''<label class="fld"><span class="lb">周期刷新余额</span>''',
+    "R8a 配置项「周期刷新积分」改「周期刷新余额」")
+
+sub("internal/panel/index.html", '''<span class="hint">按积分比例加成，冷号也有机会被用到</span>''',
+    '''<span class="hint">按剩余额度比例加成，冷号也有机会被用到</span>''',
+    "R8b 选号说明去积分")
+
+sub("internal/panel/index.html", '''<span class="hint">窗口内到期的积分优先消耗；留空 = 禁用</span>''',
+    '''<span class="hint">窗口内到期的余额优先消耗；留空 = 禁用</span>''',
+    "R8c 会话粘性说明去积分")
+
+
+# ── R9 修 pkDetail / expBody 的 null addEventListener
+# 「积分构成」视图删掉后，$('pkDetail') 和 $('expBody') 都不存在，
+# 但 boot() 还在给它们绑 addEventListener → 抛错。
+sub("internal/panel/app.js", '''  $('expBody').addEventListener('click', ev => {''',
+    '''  // 积分到期提醒块已移除。判空避免 null.addEventListener 抛错。
+  if ($('expBody')) $('expBody').addEventListener('click', ev => {''',
+    "R9a expBody 判空")
+
+sub("internal/panel/app.js", '''  $('pkDetail').addEventListener('click', ev => {''',
+    '''  // 「积分构成」视图已移除。判空避免 null.addEventListener 抛错。
+  if ($('pkDetail')) $('pkDetail').addEventListener('click', ev => {''',
+    "R9b pkDetail 判空")
+
+
+# ── R10 修 sCredits 的 null 引用（R1 删卡后的连带问题）
+# R1 删了「积分」统计卡，但 loadOverview 里还有 $('sCredits').textContent = ...
+# 这一行抛 TypeError，**中断整个 loadOverview**，导致后面的「已花费用」永远不填充。
+# 实测：删卡后统计卡「已花费用（元）」显示 -，就是这一行导致的。
+sub("internal/panel/app.js", '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
+    '''    // 积分卡已移除（积分不参与扣费）。判空：不判的话这一行抛 TypeError，
+    // 会中断整个 loadOverview，导致后面的「已花费用」永远不填充。
+    if ($('sCredits')) $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
+    "R10 sCredits 判空（否则中断 loadOverview）")
+
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
