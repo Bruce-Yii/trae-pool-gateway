@@ -120,6 +120,51 @@ sudo systemctl start trae-pool-gateway trae-tenant-shim
 ./scripts/healthcheck.sh
 ```
 
+## 仓库同步（本机 ↔ GitHub）
+
+### 正确方式：配一次凭据助手，然后普通 `git push` / `git pull`
+
+```bash
+# 一次性配置（WSL 里没装 gh，但 Windows 侧有且已登录）
+install -m 755 scripts/git-credential-gh ~/.local/bin/git-credential-gh
+git config --global credential.helper '!'"$HOME/.local/bin/git-credential-gh"
+
+# 之后正常用
+git fetch origin
+git push origin main
+```
+
+`scripts/git-credential-gh` 每次现取 token（从 Windows 侧 `gh auth token`），**不落盘**。
+
+### 错误方式（踩过的坑）
+
+```bash
+# ❌ 不要把 token 拼进 URL
+git push https://x-access-token:gho_xxx@github.com/owner/repo.git main
+```
+
+**两个后果**：
+
+1. token 会进 shell 历史 / 进程列表 / `git remote -v`，容易泄漏
+2. **`git push <url>` 不更新 `refs/remotes/origin/main`** ——
+   于是 `git status` 显示「ahead 76」，其实早就推上去了；
+   反过来也可能以为同步了其实没有。2026-12-04 就因为这个误判过一次。
+
+判断是否同步，只看这个（不要凭 `git status` 的 ahead 数猜）：
+
+```bash
+git fetch origin
+git rev-parse HEAD origin/main     # 两行 sha 相同 = 已同步
+git rev-list --count origin/main..HEAD   # 0 = 没有未推送
+```
+
+### 推送前会自动跑守卫
+
+`install-hooks.sh` 装的 pre-push 会跑 `reuse-guard`（10 条）+ `smoke`，
+不通过直接拒绝推送。**这是好事，别用 `--no-verify` 绕过。**
+
+---
+
 ## 升级
 
 ```bash

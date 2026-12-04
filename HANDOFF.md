@@ -283,7 +283,52 @@ data/           运行时数据
 
 ---
 
-## 九、给接手者的一句话
+## 九、更新到最新版本
+
+上游（`app/tw2api` 的源码来源）或面板补丁更新后，同步到你那台服务器：
+
+```bash
+cd /opt/trae-pool-gateway
+
+# 1. 先看有什么变化（不落地，安全）
+git fetch origin
+git log --oneline HEAD..origin/main      # 别人改了什么
+git diff --stat HEAD..origin/main        # 改了哪些文件
+
+# 2. 备份（凭证 + 数据，出问题能回滚）
+bash scripts/backup.sh
+
+# 3. 拉代码
+git pull --ff-only origin main
+#    --ff-only：拒绝产生本地合并提交。有本地改动时会直接报错而不是悄悄合并，
+#    这正是你要的——有问题应该显式处理，不要自动合并。
+
+# 4. 重新编译（补丁变了就必须重编）
+bash scripts/build-patched.sh
+
+# 5. 重启
+bash scripts/start-all.sh --restart
+
+# 6. 验收
+bash scripts/healthcheck.sh
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/healthz   # 期望 200
+```
+
+**注意**：
+
+- `git pull` 只动**代码**，不碰 `auths/`、`config/config.json`、`data/`（都在 `.gitignore` 里）。
+  所以更新不会丢账号，也不会重置你的 `api_key`。
+- **必须重编**：`app/tw2api` 是构建产物不入库。只 `git pull` 不编译，跑的还是旧二进制。
+- 编译后 `reuse-guard` 会核对二进制哈希与 `upstream.lock` 一致；不一致会拒绝。
+- 想回滚：`git reset --hard <旧提交>` 后重跑 `build-patched.sh`。
+  凭证和数据不在 git 里，不受影响。
+
+**如果你没有改过任何文件**，上面 1-6 步就是全部。
+**如果你改过**（比如调了 `config/policy.jq`），先 `git stash` 再更新，然后 `git stash pop`。
+
+---
+
+## 十、给接手者的一句话
 
 **这个项目的所有设计决定都是被具体故障打出来的**，不是拍脑袋。
 
