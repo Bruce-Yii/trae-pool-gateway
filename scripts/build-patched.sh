@@ -1371,6 +1371,131 @@ sub("internal/panel/app.js", '''      if (over > 0) {
     "R17 修 R16 的 textContent/innerHTML 混用")
 
 
+# ── R18 删「签到冷却」「下次签到」两张卡（用户：没用，抠掉）
+# 签到本来就关着（checkin_enabled=false），这两张卡永远显示 0 / 已关，纯噪声。
+sub("internal/panel/index.html", '''        <div class="stat warn"><div class="v" id="sCheckin">-</div><div class="k">签到冷却</div></div>
+        <!-- 排程现状：下次签到/保活几点（时点在服务端配置里，改排程要重启）。 -->
+        <div class="stat" title="排程现状（面板只读）"><div class="v" id="sSchedule">-</div><div class="k">下次签到</div></div>
+''', '''''', "R18 删签到冷却/下次签到两张卡")
+
+# ── R19 左上角运行时间：uptime_sec 是进程启动时间，不是账号池运行时间
+# 用户原话：「左上角那个账号池运行时间也有问题啊，怎么可能是11分钟？」
+# 原因：网关刚重启（编译补丁就重启），uptime_sec 从进程启动算起，所以永远是几分钟。
+# 这不是「账号池跑了多久」，是「这个进程活了多久」。直接删掉，避免误导。
+sub("internal/panel/app.js", '''    const up = Math.floor(d.uptime_sec || 0);
+    $('subMeta').textContent = '运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') +
+      Math.floor(up % 86400 / 3600) + ' 时 ' + Math.floor(up % 3600 / 60) + ' 分';''',
+    '''    // 「运行 X 时 Y 分」已移除：uptime_sec 是**进程**启动时长，不是账号池运行时长。
+    // 每次重编译/重启都会归零，用户看到「运行 11 分钟」会误以为池子刚建。
+    // 真实可用信息是「数据自 2026-11-07」，那在用量页的 usNote 里。
+    if ($('subMeta')) $('subMeta').textContent = '';''',
+    "R19 删左上角运行时间（进程 uptime 不是池子运行时长）")
+
+
+
+# ── R22 模型页 -max 去重（48 行里 23 对完全重复：单价一样、已花一样）
+# 用户原话：「有Max你就留Max就行了，你没发现它有重叠吗？连计费都一模一样，那你留着Max就行了。」
+# 规则：同一基名下若有 -max 版本，只留 -max（上下文更大且同价），删掉基础版。
+sub("internal/panel/app.js", '''function mdMatch(m, f) {''',
+    '''// dedupeMax 同一基名下若有 -max 版本，只保留 -max。
+//
+// 用户原话：「有Max你就留Max就行了，你没发现它有重叠吗？连计费都一模一样。」
+// 实测 48 个模型里 23 对是「基础版 + -max 版」，单价完全相同（kimi-k3.1-pro 和
+// kimi-k3.1-pro-max 都是 13/68/1.3），-max 只是上下文更大。留 -max 没有副作用。
+function dedupeMax(list) {
+  const hasMax = new Set();
+  list.forEach(m => {
+    const id = String(m.id || '');
+    if (id.endsWith('-max')) hasMax.add(id.slice(0, -4).toLowerCase());
+  });
+  return list.filter(m => {
+    const id = String(m.id || '');
+    if (id.endsWith('-max')) return true;
+    return !hasMax.has(id.toLowerCase());
+  });
+}
+
+function mdMatch(m, f) {''', "R22a 新增 dedupeMax")
+
+sub("internal/panel/app.js", '''    mdAll = d.data || [];''',
+    '''    mdAll = dedupeMax(d.data || []);''', "R22b loadModels 应用去重")
+
+
+# ── R23 金额格式改「余额 / 总量」（用户要求）
+# 用户原话：「你干脆只显示左边的数字，就是左边那个；左边是余额就行了，右边是总量，
+#            中间打个斜杠就这么简单。真他妈无语了。」
+# 现状：¥202.56 / ¥400.00 = 「已花 / 总额」，用户要的是「剩余 / 总额」。
+sub("internal/panel/app.js", '''      // 「¥200.75 / ¥400.00」需要 168px，卡片只有 160px 可用 —— 拆成两行。
+      const money = quotaSum > 0
+        ? fmtYuan(costSum) + '<span style="font-size:12px;color:var(--ink-3);font-weight:400"> / ' + fmtYuan(quotaSum) + '</span>'
+        : fmtYuan(costSum);''',
+    '''      // 口径：左边余额、右边总量，中间斜杠 —— 与账号表每行「¥X / ¥40.00」一致。
+      // 原来是「已花 / 总额」，用户要求改成「剩余 / 总额」。
+      const remain = Math.max(0, quotaSum - costSum);
+      const money = quotaSum > 0
+        ? fmtYuan(remain) + '<span style="font-size:12px;color:var(--ink-3);font-weight:400"> / ' + fmtYuan(quotaSum) + '</span>'
+        : fmtYuan(remain);''', "R23a 统计卡改「余额 / 总量」")
+
+
+# ── R24 账号表「额度」列也改「余额 / 总量」
+# 现状：¥22.98 / ¥40.00 = 已花 / 总额。改成剩余 / 总额。
+sub("internal/panel/app.js", '''    return '<div class="n">' + esc(fmtYuan(a.credits_yuan)) +
+      (a.quota_yuan > 0 ? '<span class="tot">/' + esc(fmtYuan(a.quota_yuan)) + '</span>' : '') + '</div>';''',
+    '''    // 口径：左边余额、右边总量。原来是「已花 / 总额」，用户要求改「剩余 / 总额」。
+    const spent = Number(a.credits_yuan) || 0;
+    const quota = Number(a.quota_yuan) || 0;
+    const remain = quota > 0 ? Math.max(0, quota - spent) : 0;
+    return '<div class="n">' + esc(fmtYuan(remain)) +
+      (quota > 0 ? '<span class="tot">/' + esc(fmtYuan(quota)) + '</span>' : '') + '</div>';''',
+    "R24 账号表额度列改「余额 / 总量」")
+
+# ── R25 用量页 KPI「估算费用」也改「余额 / 总量」
+sub("internal/panel/app.js", '''    usKpi(fmtYuanCell(t.credits_yuan).replace(/<[^>]+>/g, ''), '估算费用(元)', 'c-warn',''',
+    '''    usKpi(fmtYuan(t.credits_yuan), '估算费用(元)', 'c-warn',''',
+    "R25 用量 KPI 用 fmtYuan（支持余额格式）")
+
+
+# ── R26 删左上角 subMeta 元素本身（R19 只清空了文字，留下一个「-」）
+# 用户原话：「左上角那个账号池运行时间也有问题啊，怎么可能是11分钟？」
+# R19 把文字清空了，但元素还在（span#subMeta 显示「-」）。直接删元素。
+sub("internal/panel/index.html", '''      <span class="meta" id="subMeta">-</span>
+''', '''''', "R26 删 subMeta 元素")
+
+# ── R27 修 dedupeMax 误伤：qwen4-max 本身就是完整名，不该被当成 qwen4 的 -max 变体
+# 实测：qwen4-max 和 qwen4-max-max 被当成一对，但 qwen4 根本不存在。
+# 判据：只有「基名也在列表里」才算 -max 变体。
+sub("internal/panel/app.js", '''function dedupeMax(list) {
+  const hasMax = new Set();
+  list.forEach(m => {
+    const id = String(m.id || '');
+    if (id.endsWith('-max')) hasMax.add(id.slice(0, -4).toLowerCase());
+  });
+  return list.filter(m => {
+    const id = String(m.id || '');
+    if (id.endsWith('-max')) return true;
+    return !hasMax.has(id.toLowerCase());
+  });
+}''',
+    '''function dedupeMax(list) {
+  const ids = new Set(list.map(m => String(m.id || '').toLowerCase()));
+  const hasMax = new Set();
+  list.forEach(m => {
+    const id = String(m.id || '');
+    if (!id.endsWith('-max')) return;
+    const base = id.slice(0, -4).toLowerCase();
+    // 只有「基名本身也在列表里」才算 -max 变体。
+    // 否则 qwen4-max 会被当成 qwen4 的变体 —— 但 qwen4 根本不存在，
+    // qwen4-max 就是完整名，误删它等于丢掉一个真模型。
+    if (ids.has(base)) hasMax.add(base);
+  });
+  return list.filter(m => {
+    const id = String(m.id || '');
+    if (id.endsWith('-max')) return true;
+    return !hasMax.has(id.toLowerCase());
+  });
+}''', "R27 修 dedupeMax 误伤 qwen4-max")
+
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
