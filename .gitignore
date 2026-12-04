@@ -18,3 +18,6 @@ __pycache__/
 # 账号表含明文密码，绝不入库
 *.csv
 !tests/fixtures/*.csv
+
+# 安装日志（每次 install.sh 生成，不入库）
+install.log

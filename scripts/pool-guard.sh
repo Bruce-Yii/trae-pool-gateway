@@ -87,9 +87,9 @@ else ok "api_key 已设置（${#api} 字符）"; fi
 # 5. 号池规模
 n=0
 [ -d auths ] && n="$(find auths -maxdepth 1 -type f -name '*.json' | wc -l | tr -d ' ')"
-# 上限可配：默认 12（小池策略）；库存多时按需放开
-MAX="${TRAE_POOL_MAX:-12}"
-SOFT="${TRAE_POOL_SOFT:-10}"
+# 上限可配：默认 20（2026-12-04 从 12 放宽，论证见 docs/04-risk.md「池子上限 12 → 20」）；库存多时按需放开
+MAX="${TRAE_POOL_MAX:-20}"
+SOFT="${TRAE_POOL_SOFT:-20}"
 if [ "$n" -le "$SOFT" ]; then ok "号数 $n / $SOFT"
 elif [ "$n" -le "$MAX" ]; then warn "号数 $n 超过建议上限 $SOFT（硬上限 $MAX）"
 else bad "号数 $n 超过硬上限 $MAX（要更多号：TRAE_POOL_MAX=... 并同步改 docs/04-risk.md）"; fi
