@@ -270,7 +270,7 @@ def main():
     print(f"[tenant-shim] http://{LISTEN_HOST}:{LISTEN_PORT}  ->  gateway {UPSTREAM_HOST}:{UPSTREAM_PORT}", flush=True)
     print(f"[tenant-shim]   /v1/*   API（自动补 session_id）", flush=True)
     print(f"[tenant-shim]   /cost   成本看板", flush=True)
-    print(f"[tenant-shim]   /panel/ 上游面板（积分已改显示为元）", flush=True)
+    print(f"[tenant-shim]   /panel/ 面板（金额按官方公式从 token 算）", flush=True)
     srv.serve_forever()
 
 

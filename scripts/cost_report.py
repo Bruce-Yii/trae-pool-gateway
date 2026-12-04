@@ -410,17 +410,17 @@ def print_terminal(rep):
         print()
         print("⚠ 无价模型（未计入金额，显示 — 而不是 0）：%s" % ", ".join(rep["unknown"]))
     print("─" * 78)
-    print("%-22s %6s %9s %7s %12s %10s" % ("账号", "请求", "输入", "缓存%", "估算花费", "积分"))
+    print("%-22s %6s %9s %7s %12s" % ("账号", "请求", "输入", "缓存%", "估算花费"))
     for a in rep["accounts"]:
         rate = (a["cache"] / a["prompt"] * 100) if a["prompt"] else 0
         print("%-22s %6d %9s %6.1f%% %12s %10s" % (
             (a["uid"] + " " + str(a["nick"]))[:22], a["requests"],
             fmt_tok(a["prompt"]), rate, fmt_money(a["cost"]),
-            a["credits"] if a["credits"] is not None else "—"))
+            ))
     print()
     print("说明：")
     print("  · 金额是**估算**，不等于官方账单：只统计经过本网关的流量。")
-    print("  · 积分列是上游 credits 原值，与金额**不可换算**，且该计数器可能未刷新。")
+    print("  · 积分已从本项目移除：它不参与扣费、计数器不刷新、也无法兑换额度。")
     print("  · 同一账号、同一小时内，网关台账与官方 xlsx 逐字节相等（已实测）。")
 
 
@@ -449,22 +449,22 @@ h2{font-size:14px;color:var(--dim);font-weight:500;margin:24px 0 10px}
 .note{color:var(--dim);font-size:12px;margin-top:-8px;margin-bottom:20px}
 </style></head><body>
 <h1>Trae 号池成本看板</h1>
-<div class="sub">生成 {generated} · 窗口 {window} · 统计起点 {since} · 每 60 秒自动刷新</div>
+<div class="sub">生成 {{GENERATED}} · 窗口 {{WINDOW}} · 统计起点 {{SINCE}} · 每 60 秒自动刷新</div>
 
 <div class="grid">
-  <div class="card"><div class="k">估算花费（折后）</div><div class="v acc">{cost}</div></div>
-  <div class="card"><div class="k">折前原价</div><div class="v">{cost_raw}</div></div>
-  <div class="card"><div class="k">席位额度/号</div><div class="v">{seat_quota}</div></div>
-  <div class="card"><div class="k">缓存命中率</div><div class="v warn">{cache_rate}%</div></div>
-  <div class="card"><div class="k">请求数</div><div class="v">{requests}</div></div>
-  <div class="card"><div class="k">输入 / 输出</div><div class="v" style="font-size:15px">{prompt} / {completion}</div></div>
-  <div class="card"><div class="k">号池</div><div class="v">{healthy}/{total}</div></div>
+  <div class="card"><div class="k">估算花费（折后）</div><div class="v acc">{{COST}}</div></div>
+  <div class="card"><div class="k">折前原价</div><div class="v">{{COST_RAW}}</div></div>
+  <div class="card"><div class="k">席位额度/号</div><div class="v">{{SEAT_QUOTA}}</div></div>
+  <div class="card"><div class="k">缓存命中率</div><div class="v warn">{{CACHE_RATE}}%</div></div>
+  <div class="card"><div class="k">请求数</div><div class="v">{{REQUESTS}}</div></div>
+  <div class="card"><div class="k">输入 / 输出</div><div class="v" style="font-size:15px">{{PROMPT}} / {{COMPLETION}}</div></div>
+  <div class="card"><div class="k">号池</div><div class="v">{{HEALTHY}}/{{TOTAL}}</div></div>
 </div>
 
 <h2>按模型</h2>
 <table><tr><th>模型</th><th class="n">请求</th><th class="n">输入</th><th class="n">输出</th>
 <th class="n">缓存命中</th><th class="n">折后费用</th><th style="width:110px">占比</th></tr>
-{model_rows}
+{{MODEL_ROWS}}
 </table>
 <div class="note">公式：((输入−缓存)×输入单价 + 输出×输出单价 + 缓存×缓存单价)，
 其中每项 token 按官方实现方式**四舍五入折半**（= 活动 5 折），单价取官方刊例价。
@@ -472,16 +472,16 @@ h2{font-size:14px;color:var(--dim);font-weight:500;margin:24px 0 10px}
 
 <h2>按账号</h2>
 <table><tr><th>账号</th><th class="n">请求</th><th class="n">输入</th>
-<th class="n">缓存命中率</th><th class="n">估算花费</th><th class="n">积分</th><th style="width:110px">占比</th></tr>
-{account_rows}
+<th class="n">缓存命中率</th><th class="n">估算花费</th><th style="width:110px">占比</th></tr>
+{{ACCOUNT_ROWS}}
 </table>
 <div class="note">账号花费按**桶**累加（每个桶知道自己的模型），不用 token 占比分摊——
 缓存单价是未命中的 1/50，按 token 占比分摊会错 2-3 倍。
-积分列是上游原值，与金额不可换算。</div>
+积分已移除：它不参与扣费、计数器不刷新、也无法兑换额度。</div>
 
 <h2>按小时</h2>
 <table><tr><th>时间</th><th class="n">请求</th><th class="n">输入</th><th class="n">输出</th><th class="n">估算花费</th></tr>
-{series_rows}
+{{SERIES_ROWS}}
 </table>
 <div class="note">金额是**估算**，只统计经过本网关的流量，不等于官方账单。
 同一账号同一小时内，网关台账与官方 xlsx 逐字节相等（已实测）。</div>
@@ -520,7 +520,7 @@ def render_html(rep):
             "<td><div class='bar'><i style='width:%.1f%%'></i></div></td></tr>" % (
                 a["uid"], a["nick"], a["requests"], fmt_tok(a["prompt"]), rate,
                 fmt_money(a["cost"]),
-                a["credits"] if a["credits"] is not None else "—", pct))
+                pct))
 
     series_rows = []
     for s in rep["series"]:
@@ -530,17 +530,31 @@ def render_html(rep):
                 s["t"], s["requests"], fmt_tok(s["prompt"]),
                 fmt_tok(s["completion"]), fmt_money(s["cost"])))
 
-    return HTML.format(
-        generated=rep["generated"], window=rep["window_note"], since=rep["since"] or "—",
-        cost=fmt_money(t["cost"]), cost_raw=fmt_money(t["cost_raw"]),
-        seat_quota=fmt_money(t["seat_quota_yuan"]),
-        cache_rate="%.1f" % t["cache_rate"], requests=t["requests"],
-        prompt=fmt_tok(t["prompt"]), completion=fmt_tok(t["completion"]),
-        healthy=rep["pool"]["healthy"], total=rep["pool"]["total"],
-        model_rows="\n".join(model_rows) or "<tr><td colspan=7>暂无数据</td></tr>",
-        account_rows="\n".join(account_rows) or "<tr><td colspan=7>暂无数据</td></tr>",
-        series_rows="\n".join(series_rows) or "<tr><td colspan=5>暂无数据</td></tr>",
-    )
+    # 不用 str.format()：HTML 里全是 CSS 花括号（:root{--bg:#0f1115;...}），
+    # format 会把 {--bg} 当成占位符，报 KeyError: '--bg'。
+    # 这是本看板从上线起就 500 的原因——`/cost` 一直打不开，没人发现。
+    # 改成显式 replace，占位符用 {{NAME}} 形式，与 CSS 不冲突。
+    subs = {
+        "{{GENERATED}}": str(rep["generated"]),
+        "{{WINDOW}}": str(rep["window_note"]),
+        "{{SINCE}}": str(rep["since"] or "—"),
+        "{{COST}}": fmt_money(t["cost"]),
+        "{{COST_RAW}}": fmt_money(t["cost_raw"]),
+        "{{SEAT_QUOTA}}": fmt_money(t["seat_quota_yuan"]),
+        "{{CACHE_RATE}}": "%.1f" % t["cache_rate"],
+        "{{REQUESTS}}": str(t["requests"]),
+        "{{PROMPT}}": fmt_tok(t["prompt"]),
+        "{{COMPLETION}}": fmt_tok(t["completion"]),
+        "{{HEALTHY}}": str(rep["pool"]["healthy"]),
+        "{{TOTAL}}": str(rep["pool"]["total"]),
+        "{{MODEL_ROWS}}": "\n".join(model_rows) or "<tr><td colspan=7>暂无数据</td></tr>",
+        "{{ACCOUNT_ROWS}}": "\n".join(account_rows) or "<tr><td colspan=7>暂无数据</td></tr>",
+        "{{SERIES_ROWS}}": "\n".join(series_rows) or "<tr><td colspan=5>暂无数据</td></tr>",
+    }
+    out = HTML
+    for k, v in subs.items():
+        out = out.replace(k, v)
+    return out
 
 
 def serve(port):

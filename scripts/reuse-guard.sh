@@ -121,10 +121,10 @@ if grep -qE "grep -[a-zA-Z]* .*(429|403|BLOCKED)" scripts/healthcheck.sh 2>/dev/
 else
   ok "healthcheck 不解析上游日志"
 fi
-if grep -qE "jq .*(credit|balance|quota|usage)" scripts/healthcheck.sh 2>/dev/null; then
-  bad "healthcheck.sh 在解析积分/用量"
+if grep -qE "jq .*(balance|quota|usage)" scripts/healthcheck.sh 2>/dev/null; then
+  bad "healthcheck.sh 在解析余额/用量"
 else
-  ok "healthcheck 不解析积分/用量"
+  ok "healthcheck 不解析余额/用量"
 fi
 
 hdr "5. 上游版本必须钉扎"

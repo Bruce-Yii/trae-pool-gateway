@@ -17,7 +17,7 @@ UPSTREAM_REPO="misakano7545/traework2api-panel"
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 PORT="${TW2API_PORT:-7864}"          # 网关端口（参数化：场景测试用独立端口）
 SHIM_PORT="${TW2API_SHIM_PORT:-7865}" # 注入壳端口
-PANEL_PORT="${TW2API_PANEL_PORT:-7866}" # 面板代理端口（/panel 积分→元 + /cost 看板）
+PANEL_PORT="${TW2API_PANEL_PORT:-7866}" # 面板代理端口（免登录 + /cost 看板）
 WANT_SHIM=1                           # --no-shim 跳过（个人号不需要）
 FORCE=0
 for a in "$@"; do
