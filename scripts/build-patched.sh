@@ -1918,6 +1918,65 @@ sub("internal/panel/index.html",
 
 # 加映射函数
 
+# ── R35 修正 PickOnly 判定：拉全 function 面，别只看两个单视图
+#
+# 事故：glm-5.4 / minimax-m4 / step-5 经网关调用被路由到豆包。
+#
+# 根因（用真实 batch_get_detail_param 响应验证，version-code=20260924）：
+#   这三个模型出现在 chat_v3 / builder_v3 / solo_agent / solo_agent_remote 四个面，
+#   但**不在** solo_work_lite / solo_coder —— 而 FetchModels 只拉这两个单视图。
+#   于是 pickOfficialModels 里找不到它们，只在批量视图里出现 → 被标 PickOnly=true
+#   → setModelInBody 删掉 config_name → TRAE 拿不到 config 项 → 回落默认后端（豆包）。
+#
+# 但它们**有 config_name**（config_source:1，配置项完整，含 model_detail_list
+# 的 glm-5.4__dev / glm-5.4__max 两个变体）。删 config_name 是错的。
+#
+# 关键对比（同一张表里）：
+#   glm-5.3  出现在 5 个面（含 solo_agent_lite）→ 单视图能拉到 → PickOnly=false → 正常
+#   glm-5.4  只出现在 4 个面（不含 lite）      → 单视图拉不到 → PickOnly=true  → 豆包
+#
+# 修法：FetchModels 除了两个单视图，再补拉 chat_v3 / builder_v3 / solo_agent /
+# solo_agent_remote 四个面。这样这三个模型能进 pickOfficialModels，PickOnly=false，
+# config_name 得以保留。**不动 setModelInBody 的逻辑** —— 它的判定本身是对的，
+# 只是喂给它的数据不全。
+sub("internal/upstream/client.go", '''	// 两条通道各拉一份并合并：Work（solo_work_lite）与 coder（solo_coder，网页端那批）。
+	// 同一台主机、同一个端点，只有 body 里的 function 不同。
+	var out []ModelInfo
+	seen := map[string]bool{}
+	var lastErr error
+	for _, fn := range []string{Function, FunctionCoder} {''',
+    '''	// 两条通道各拉一份并合并：Work（solo_work_lite）与 coder（solo_coder，网页端那批）。
+	// 同一台主机、同一个端点，只有 body 里的 function 不同。
+	//
+	// R35 再补四个面：chat_v3 / builder_v3 / solo_agent / solo_agent_remote。
+	//
+	// 为什么必须补（2026-12-05 实测，用 batch_get_detail_param 的真实响应验证）：
+	// glm-5.4 / minimax-m4 / step-5 只出现在这四个面，**不在** solo_work_lite / solo_coder。
+	// 只拉两个单视图时它们进不了 pickOfficialModels，于是被当成「批量视图独有」标成
+	// PickOnly=true → setModelInBody 删 config_name → TRAE 找不到配置项 → 回落豆包。
+	//
+	// 但它们其实有完整配置项（config_source:1，含 __dev / __max 两个变体名），
+	// 删 config_name 是误判。补拉这四个面后它们能正常进表，PickOnly=false。
+	//
+	// 对照组：glm-5.3 出现在五个面（含 solo_agent_lite），两个单视图就能拉到，
+	// 所以它一直正常 —— 这解释了为什么只有这三个模型出问题。
+	var out []ModelInfo
+	seen := map[string]bool{}
+	var lastErr error
+	for _, fn := range []string{Function, FunctionCoder,
+		FunctionChatV3, FunctionBuilderV3, FunctionSoloAgent, FunctionSoloAgentRemote} {''',
+    "R35a FetchModels 补拉四个面")
+
+# 加常量
+sub("internal/upstream/constants.go", '''	EpChat   = "/api/agent/v3/llm_utils_chat"''',
+    '''	// R35 补拉的面（见 FetchModels 的注释）：这三个模型只在这些面里。
+	FunctionChatV3          = "chat_v3"
+	FunctionBuilderV3       = "builder_v3"
+	FunctionSoloAgent       = "solo_agent"
+	FunctionSoloAgentRemote = "solo_agent_remote"
+
+	EpChat   = "/api/agent/v3/llm_utils_chat"''', "R35b 新增四个面的常量")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
