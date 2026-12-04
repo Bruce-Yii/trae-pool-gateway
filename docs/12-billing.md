@@ -106,7 +106,7 @@ Go 侧同一张表在 `internal/usage/pricing.go` 的 `officialPricesCNY`（源�
 
 | 表 | 用途 | 喂给 |
 |---|---|---|
-| `listPricesCNY`（上游，积分反推价） | 积分口径 | `EstimateCredit()` |
+| `listPricesCNY`（上游，积分反推价） | 积分口径（**本项目已不用**） | `EstimateCredit()` |
 | `officialPricesCNY`（补丁新增，官方刊例价） | **元口径** | `EstimateYuan()` |
 
 ### 分段计价模型

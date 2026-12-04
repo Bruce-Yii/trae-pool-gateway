@@ -22,7 +22,7 @@
    ▼
 tailscale serve  ──►  127.0.0.1:7864
                         │
-                        ├─ 选号（积分/冷却/会话粘性）
+                        ├─ 选号（余额/冷却/会话粘性）
                         ├─ 取 access_token（过期则 ExchangeToken 续期，refresh 轮换后落盘）
                         ├─ 调 Trae CN 上游
                         └─ 转回 OpenAI / Anthropic 格式（含 usage、finish_reason）
@@ -57,7 +57,7 @@ tailscale serve  ──►  127.0.0.1:7864
 - `TraeWorkAssistant` issue #190：`服务端风控拦截（status=BLOCKED，本次领取被拒绝）—— 该账号设备指纹未建立服务端信任`
 - 签到是**设备维度**的：同一台机器上多个号无法同日都签（`Echoqili/multi-checkin-dashboard` README 原话），伪造 deviceId 会触发 9074。
 
-对一个放家里的固定 IP、固定设备的主机来说，10 个号同时签到 = 主动暴露"这一窝号在一台机器上"。**API 调用本身不需要签到**，关掉即可，省下来的积分不值得用这个信号去换。
+对一个放家里的固定 IP、固定设备的主机来说，10 个号同时签到 = 主动暴露"这一窝号在一台机器上"。**API 调用本身不需要签到**，关掉即可，省下来的那点额度不值得用这个信号去换。
 
 ## 被否掉的方案
 

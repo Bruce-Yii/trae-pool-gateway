@@ -156,7 +156,7 @@ https://go.dev/dl/go1.23.4.linux-amd64.tar.gz
 但 `upstream.lock` 的 `sourceBuild.reason` 不再以「+24.6% 偏差」为据——
 那个数字来自一个窗口错配的对比（网关全量 vs xlsx 单日导出），不可复现。
 
-**理由二（新增，主因）：面板把积分当计费单位显示**
+**理由二（2026-12-04 已随积分移除而失效）：面板曾把积分当计费单位显示**
 
 上游面板 `app.js` 的 `credCell()` 显示 `credits / credits_total`，即**积分**。
 而官方计费口径是**元**（`docs/upstream/trae-docs/native/enterprise_billing-items.md`
@@ -173,7 +173,7 @@ https://go.dev/dl/go1.23.4.linux-amd64.tar.gz
 它与计费脱钩，拿它乘任何汇率都是错的（历史上编过一个 0.08，已全清）。
 
 补丁做的事：新增官方元价表 `officialPricesCNY` + `EstimateYuan()`，面板多一个「元」分支；
-**积分字段原样保留、不做任何换算**。
+**积分字段原样保留、不做任何换算**。（2026-12-04 起积分已从面板彻底移除，这条只作为历史论证保留。）
 
 **为什么不是"自研基础设施"**：没有重写任何上游能力。补丁是 5 个文件 13 处精确文本替换，
 内容写死在 `scripts/build-patched.sh` 里、可审计、可 diff；每次从钉死的 tag 重新 clone + 打补丁。
