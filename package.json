@@ -1,0 +1,13 @@
+{
+  "name": "trae-pool-gateway-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "可选工具依赖。网关本体是 Go 二进制，不依赖 Node；这里只有批量登录/续期脚本需要 playwright-core。",
+  "scripts": {
+    "login": "node scripts/batch-login.js",
+    "relogin": "node scripts/relogin-due.js"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}

@@ -31,19 +31,23 @@ console.enterprise.trae.cn（TRAE 官方）
 
 ### 前置条件
 
-| 依赖 | 说明 |
-|---|---|
-| Linux x86_64 | 服务器 / WSL 都行。macOS 见 `docs/02c-deploy-mac.md` |
-| `curl jq openssl tar` | `sudo apt install -y curl jq openssl tar` |
-| Python 3.8+ | 只有 `cost_report.py`（命令行对账工具）需要，可选 |
+| 依赖 | 必需? | 说明 |
+|---|---|---|
+| Linux x86_64 | **是** | 服务器 / WSL 都行。macOS 见 `docs/02c-deploy-mac.md` |
+| `curl jq openssl tar` | **是** | `sudo apt install -y curl jq openssl tar` |
+| **Go 1.26.10+** | **是** | 仓库不含二进制，必须自己编译（见下）。约 5 分钟 |
+| Python 3.8+ | 否 | 只有 `scripts/cost_report.py`（命令行对账）需要 |
+| Node.js 18+ | 否 | 只有批量加号脚本 `scripts/batch-login.js` 需要 |
 
-**不需要 Go**——除非你要自己编译带补丁的二进制（见第四节）。
+**为什么必须自己编译**：`app/tw2api` 是构建产物，不入库（9.7MB）。
+`scripts/build-patched.sh` 会从钉死的上游 tag 重新 clone 源码、打 114 处补丁、
+编译、并校验产物哈希与 `upstream.lock` 一致。
 
 ### 步骤
 
 ```bash
 # 1. 克隆仓库
-git clone <这个仓库> /opt/trae-pool-gateway
+git clone https://github.com/Bruce-Yii/trae-pool-gateway.git /opt/trae-pool-gateway
 cd /opt/trae-pool-gateway
 
 # 2. 编译二进制（需要 Go 1.26.10+）
@@ -59,13 +63,21 @@ bash scripts/healthcheck.sh
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/healthz   # 期望 200
 ```
 
-**关于 Go**：`build-patched.sh` 需要 Go 1.26.10+。装法：
+**装 Go 1.26.10**（`build-patched.sh` 的 `go.mod` 要求 `>= 1.26.10`，1.23 会直接拒绝编译）：
 
 ```bash
+# 官方源
 wget https://go.dev/dl/go1.26.10.linux-amd64.tar.gz
 sudo tar -C /usr/local -xzf go1.26.10.linux-amd64.tar.gz
 export PATH=$PATH:/usr/local/go/bin
+go version          # 期望 go1.26.10 linux/amd64
+
+# 国内 go.dev 慢/不通时用镜像
+# wget https://golang.google.cn/dl/go1.26.10.linux-amd64.tar.gz
 ```
+
+**编译会联网**：拉上游源码（github.com）+ Go 模块（proxy.golang.org）。
+国内网络建议先设 `export GOPROXY=https://goproxy.cn,direct`。
 
 ### 加账号
 
@@ -82,11 +94,11 @@ http://127.0.0.1:7864/panel/
 
 仓库里带了 `scripts/batch-login.js`，用 CSV 一次加完。
 
-**前置**：Node.js 18+、Chrome/Chromium、`npm i playwright-core`
+**前置**：Node.js 18+、Chrome/Chromeium。仓库根有 `package.json`，装依赖就一条命令：
 
 ```bash
-# 1. 装依赖
-npm i playwright-core
+# 1. 装依赖（package.json 已声明 playwright-core）
+npm install
 
 # 2. 准备 CSV：每行「邮箱,密码」，# 开头是注释
 cat > accounts.csv <<'CSV'
@@ -105,7 +117,15 @@ bash scripts/healthcheck.sh
 ```
 
 > 它用浏览器自动化，因为 Trae 的授权页要求真人填邮箱密码 + 勾协议。
-> 服务器上没显示器就加 `--headless`。
+
+**两个已知坑**：
+
+1. **必须能启动真实浏览器**。脚本默认用系统 Chrome（`channel:"chrome"`）。
+   纯 Linux 服务器上要先装：`sudo apt install -y chromium-browser`
+   或 `npx playwright install --with-deps chromium`。
+   WSL 里若报 `libasound.so.2: cannot open shared object file`，说明缺浏览器系统库，
+   跑 `npx playwright install-deps chromium` 补。
+2. **会被风控**。`--delay` 别低于 20 秒，一次别超过 10 个号。
 
 **参数说明**：
 

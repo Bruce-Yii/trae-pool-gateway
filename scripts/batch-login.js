@@ -19,7 +19,21 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const http = require("http");
-const { chromium } = require("playwright-core");
+const { chromium } = (() => {
+  // 依赖缺失时给可执行的下一步，而不是 "Cannot find module 'playwright-core'"。
+  // 网关本体是 Go 二进制，不装 Node 也能跑；只有这个脚本需要 playwright-core。
+  try {
+    return require("playwright-core");
+  } catch (e) {
+    if (e && e.code === "MODULE_NOT_FOUND") {
+      console.error("缺少依赖 playwright-core。在本仓库根目录执行：");
+      console.error("    npm install            # 或 npm i playwright-core");
+      console.error("如果连 Node 都没有，就用面板手动加号（http://127.0.0.1:7864/panel/）。");
+      process.exit(3);
+    }
+    throw e;
+  }
+})();
 
 const CONSOLE_HOST = "https://console.enterprise.trae.cn";
 const CLIENT_ID = "ono9krqynydwx5";

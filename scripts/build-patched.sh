@@ -1719,13 +1719,25 @@ grep -q "credits_yuan" "$TMP/src/internal/panel/app.js" && say "app.js 含 credi
 ./app/tw2api.new -h >/dev/null 2>&1 && say "二进制可执行 ✓"
 
 say "替换（旧版备份为 app/tw2api.bak-<时间戳>）"
-pkill -x tw2api 2>/dev/null || true
+# 只杀「本次安装目录」的网关，不能用 pkill -x tw2api。
+#
+# 2026-12-04 一次真实事故：在 /tmp 里 clone 一份仓库跑本脚本验证「别人能不能用」，
+# 这行按进程名把**生产实例**杀了，而沙箱自己没有 data/ 又起不来 —— 生产直接 502。
+# 按 --list 的 config 绝对路径限定，才是安全的身份标识。
+pkill -f -- "-config $(pwd -P)/config/config.json" 2>/dev/null || true
 sleep 2
 [ -f app/tw2api ] && cp app/tw2api "app/tw2api.bak-$(date +%Y%m%d-%H%M%S)"
 mv app/tw2api.new app/tw2api
 chmod +x app/tw2api
 
-say "重启"
-bash scripts/start-all.sh
+# 只有「已经装过」才重启：没有 config.json / data 说明这是全新 clone，
+# 该由调用方接着跑 install.sh，这里不该抢着起一个没有配置的进程。
+if [ -f config/config.json ] && [ -d data ]; then
+  say "重启"
+  bash scripts/start-all.sh
+else
+  say "未安装（缺 config/config.json 或 data/），跳过重启"
+  say "下一步：bash scripts/install.sh"
+fi
 
 say "完成。对账方法见 docs/12-billing.md"
