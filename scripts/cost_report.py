@@ -157,9 +157,27 @@ def price_of(model):
             if k.lower() == base:
                 return v
 
-    # 4) 前缀匹配（最长优先）
+    # 4) 前缀匹配（最长优先）—— 只对「已知版本后缀」放行，且只允许**叠加一层**。
+    #
+    # 无条件前缀匹配会误伤：DeepSeek-V4.1-Flash-1017-turbo / GLM-5.3-FlashX-Preview
+    # 会被基名命中，拿到「相近但不该有」的单价。而客户端打错模型名时上游未必拒绝，
+    # 静默算错钱比报错更糟。
+    #
+    # 白名单只收「纯版本/规格标记」——它们不会单独构成一个模型名：
+    #   -1017 -0915 -max -highspeed
+    # 不收 -turbo / -preview / -pro / -flash / -official：这些本身是模型名的一部分
+    # （Doubao-Seed-2.1-Turbo、Step-5-Preview、Kimi-K3.1-Pro 都是完整名），
+    # 把它们当后缀会让「基名 + 别家后缀」的错名也命中。
+    KNOWN_SUFFIXES = ("-1017", "-0915", "-max", "-highspeed")
     for k, v in sorted(PRICE.items(), key=lambda x: -len(x[0])):
-        if low.startswith(k.lower()):
+        kl = k.lower()
+        if not low.startswith(kl):
+            continue
+        rest = low[len(kl):]
+        if rest == "":
+            return v
+        # 只允许叠加一层已知后缀
+        if rest in KNOWN_SUFFIXES:
             return v
     return None
 

@@ -36,14 +36,41 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriza
               "te", "trailers", "transfer-encoding", "upgrade", "host"}
 
 
+_API_KEY_CACHE = {"key": None, "mtime": None}
+
+
 def panel_api_key():
-    """读本机 config/config.json 的 api_key，用于面板免登录。读不到返回空。"""
+    """读本机 config/config.json 的 api_key，用于面板免登录。
+
+    加 mtime 缓存：原来每次请求都读盘（一次 overview 改写读 2 次）。
+    mtime 变了才重读，install/面板改配置后自然生效。
+
+    读不到时**不再静默返回空** —— 返回空会让调用方继续改写，
+    面板显示成「¥40/¥40 一分没花」，用户看不出异常。
+    改为抛异常，由调用方回 503 并说明「读不到 config」。
+    """
+    cfg_path = os.path.abspath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "config.json"))
     try:
-        cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "config.json")
-        with open(os.path.abspath(cfg_path), encoding="utf-8") as fh:
-            return json.load(fh).get("api_key", "") or ""
-    except Exception:
-        return ""
+        st = os.stat(cfg_path)
+    except OSError as e:
+        raise RuntimeError(f"读不到 {cfg_path}（{e.strerror}）—— 先跑 scripts/install.sh") from e
+
+    if _API_KEY_CACHE["key"] is not None and _API_KEY_CACHE["mtime"] == st.st_mtime:
+        return _API_KEY_CACHE["key"]
+
+    try:
+        with open(cfg_path, encoding="utf-8") as fh:
+            key = json.load(fh).get("api_key", "") or ""
+    except Exception as e:
+        raise RuntimeError(f"解析 {cfg_path} 失败（{e}）—— 文件可能损坏，重跑 scripts/install.sh") from e
+
+    if not key:
+        raise RuntimeError(f"{cfg_path} 里 api_key 为空 —— 等于无鉴权，先跑 scripts/install.sh")
+
+    _API_KEY_CACHE["key"] = key
+    _API_KEY_CACHE["mtime"] = st.st_mtime
+    return key
 
 
 # 只保留免登录这一件事。所有「积分→元」「改文案」「隐藏列」的注入都删了——
@@ -108,7 +135,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             text = body.decode("utf-8", "ignore")
-            key = panel_api_key()
+            # 读不到 key 就明确报错，不降级成「没有免登录补丁」——
+            # 那样用户看到的是「面板要手输 Key」，而不是「config 坏了」。
+            try:
+                key = panel_api_key()
+            except RuntimeError as exc:
+                sys.stderr.write("[panel-proxy] %s\n" % exc)
+                msg = ("/* trae-pool-gateway: 读不到 api_key —— %s */\n"
+                       "console.error('面板代理读不到 config/config.json，金额与免登录都不可用');\n" % exc)
+                out = msg.encode("utf-8")
+                self.send_response(503)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
             auto = (AUTOLOGIN_PATCH % json.dumps(key)) if key else ""
             out = (text + "\n" + auto).encode("utf-8")
             self.send_response(200)
