@@ -2,26 +2,26 @@
 # git 凭据助手：用 `gh auth token` 取 token，不落盘、不拼进 remote URL。
 #
 # 为什么需要它：
-#   ❌ `git push https://x-access-token:gho_xxx@github.com/... main`
+#   ❌ 把 token 拼进 remote URL（形如 "令牌@github.com/owner/repo"）
 #      1. token 会进 shell 历史 / ps / `git remote -v`
-#      2. **`git push <url>` 不更新 refs/remotes/origin/main** —— 之后 `git status`
+#      2. `git push <URL>` 不更新 refs/remotes/origin/main —— 之后 `git status`
 #         的 ahead/behind 全是假的，会误判"没同步"或"已同步"（2026-12-04 踩过）
 #
 #   ✅ 配一次助手，之后普通 `git push` / `git pull` 就走认证
 #
 # 安装（任选一种）：
-#   install -m 755 scripts/git-credential-gh ~/.local/bin/git-credential-gh
-#   git config --global credential.helper '!'"$HOME/.local/bin/git-credential-gh"
+#   install -m 755 scripts/git-credential-gh.sh ~/.local/bin/git-credential-gh.sh
+#   git config --global credential.helper '!'"$HOME/.local/bin/git-credential-gh.sh"
 #
 #   # 或直接指仓库内路径（不想往 ~/.local/bin 装）
-#   git config --global credential.helper '!'"$PWD/scripts/git-credential-gh"
+#   git config --global credential.helper '!'"$PWD/scripts/git-credential-gh.sh"
 #
 # 取 token 的顺序：
 #   1. 环境变量 GITHUB_TOKEN / GH_TOKEN（CI 或临时用）
 #   2. `gh auth token`（本机 gh 已登录）
 #   3. WSL 里没装 gh 时，退回调 Windows 侧的 gh
 #
-# git 会以 `git-credential-gh get|store|erase` 调用本脚本。
+# git 会以 `git-credential-gh.sh get|store|erase` 调用本脚本。
 
 set -uo pipefail
 
@@ -68,7 +68,8 @@ case "${1:-get}" in
       exit 1
     }
 
-    printf 'username=x-access-token\npassword=%s\n' "$token"
+    # GitHub 接受任意用户名 + token 当密码
+    printf 'username=git-token-user\npassword=%s\n' "$token"
     ;;
 
   # token 不落盘：每次现取，交给 gh 的 keyring / 环境变量保管

@@ -125,22 +125,23 @@ sudo systemctl start trae-pool-gateway trae-tenant-shim
 ### 正确方式：配一次凭据助手，然后普通 `git push` / `git pull`
 
 ```bash
-# 一次性配置（WSL 里没装 gh，但 Windows 侧有且已登录）
-install -m 755 scripts/git-credential-gh ~/.local/bin/git-credential-gh
-git config --global credential.helper '!'"$HOME/.local/bin/git-credential-gh"
+# 一次性配置（token 从 gh 取；WSL 里没装 gh 会自动退回调 Windows 侧的 gh）
+install -m 755 scripts/git-credential-gh.sh ~/.local/bin/git-credential-gh.sh
+git config --global credential.helper '!'"$HOME/.local/bin/git-credential-gh.sh"
 
 # 之后正常用
 git fetch origin
 git push origin main
 ```
 
-`scripts/git-credential-gh` 每次现取 token（从 Windows 侧 `gh auth token`），**不落盘**。
+`scripts/git-credential-gh.sh` 每次现取 token（`gh auth token`），**不落盘**。
+取 token 顺序：`GITHUB_TOKEN` 环境变量 → 本机 `gh` → Windows 侧 `gh`（WSL）。
 
 ### 错误方式（踩过的坑）
 
 ```bash
-# ❌ 不要把 token 拼进 URL
-git push https://x-access-token:gho_xxx@github.com/owner/repo.git main
+# ❌ 不要把 token 拼进 remote URL（下面用占位符示意，别照抄）
+git push "https://<USER>:<TOKEN>@github.com/owner/repo.git" main
 ```
 
 **两个后果**：
