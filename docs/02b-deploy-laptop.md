@@ -118,7 +118,7 @@ powercfg /change disk-timeout-ac 0
 ## 七、验收
 
 - [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/healthz` = 200
-- [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7866/panel/` = 200
+- [ ] `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/panel/` = 200
 - [ ] 合盖再打开后，`./scripts/healthcheck.sh` 仍全绿
 - [ ] 重启后进程还在（如果打算常驻）
 - [ ] `auths/` 已备份，且知道备份在哪

@@ -5,7 +5,7 @@
 > 通用步骤（装依赖、跑 `install.sh`、加号、客户端配置）与 `02-deploy.md` 完全一致，本篇只写**差异**和**服务器特有的风险**。
 
 > **企业号（tob_online 租户）必读**：企业号要走 `console.enterprise.trae.cn` 才有 prompt 缓存，
-> 需要在服务器上额外跑一个 `session_id` 注入壳（`scripts/tenant-shim.py`，监听 7865）。
+> `session_id` 注入已编进二进制，不需要额外的壳。
 > 完整步骤见本文第八节。个人号不需要这一步，但缓存恒为 0。
 
 ## 一、先认清：服务器不是"升级版小主机"
@@ -145,7 +145,7 @@ jq '{agent_host: .upstream.agent_host, discovery: .upstream.host_discovery}' con
 
 ```bash
 systemctl status trae-tenant-shim --no-pager | head -5
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7865/healthz   # 期望 200
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/healthz   # 期望 200
 ```
 
 **为什么需要它**：企业租户网关强制要求每个请求带 `session_id`，缺失直接返回 `200 + event:error 4001`，且缓存不生效。壳只做"补一个随机 UUID"，不解析业务协议。
@@ -167,7 +167,6 @@ Type=simple
 User=__USER__
 WorkingDirectory=__DIR__
 Environment=TW2API_PORT=7864
-Environment=TW2API_SHIM_PORT=7865
 ExecStart=/usr/bin/env python3 __DIR__/scripts/tenant-shim.py
 Restart=always
 RestartSec=5
@@ -188,7 +187,7 @@ KEY="$(jq -r .api_key config/config.json)"
 BODY='{"model":"DeepSeek-V4.1-Flash","max_tokens":8,"messages":[{"role":"user","content":"重复前缀测试文本重复前缀测试文本重复前缀测试文本"}]}'
 
 for i in 1 2; do
-  curl -s -X POST http://127.0.0.1:7865/v1/chat/completions \
+  curl -s -X POST http://127.0.0.1:7864/v1/chat/completions \
     -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
     -d "$BODY" | jq -c '{prompt:.usage.prompt_tokens, cached:.usage.cached_tokens}'
 done
@@ -210,7 +209,7 @@ sudo ./scripts/harden.sh           # ufw 只留 SSH + tailscale0
 ### 9. 验收
 
 ```bash
-./scripts/healthcheck.sh      # 服务 / 注入壳(7865) / 池子 / 策略 全绿
+./scripts/healthcheck.sh      # 服务 / 池子 / 策略 全绿
 systemctl status trae-pool-gateway trae-tenant-shim
 curl -s http://127.0.0.1:7864/healthz
 ```
@@ -229,19 +228,19 @@ curl -s http://127.0.0.1:7864/healthz
 |---|---|---|
 | `7864/panel/api/*` | 受 `api_key` 保护 | 看凭证、删号、改配置 —— 这是真正的管理员面 |
 | `7864/v1/*` | 受 `api_key` 保护 | 调模型 |
-| `7865/v1/*` | 转发给 7864，同样受 `api_key` 保护 | 调模型 |
-| `7866/panel/*` | **免登录**（`AUTOLOGIN_PATCH` 把 Key 写进 localStorage，这是补丁的一部分） | 打开面板即管理员视角：看凭证、改配置 |
-| `7866/cost`、`7866/cost/api` | **无鉴权** | 10 个号的 uid/nick/逐号 token 与费用汇总 |
+| `7864/v1/*` | 转发给 7864，同样受 `api_key` 保护 | 调模型 |
+| `7864/panel/*` | **免登录**（`AUTOLOGIN_PATCH` 把 Key 写进 localStorage，这是补丁的一部分） | 打开面板即管理员视角：看凭证、改配置 |
+| `/cost`（用 `cost_report.py --serve` 单独起） | **无鉴权** | 10 个号的 uid/nick/逐号 token 与费用汇总 |
 
-实测依据（`docs/AUDIT-2026-12-04.md` P0-2）：不带 `Authorization` 打 `7866/panel/` 返回 200，
+实测依据（`docs/AUDIT-2026-12-04.md` P0-2）：不带 `Authorization` 打 `7864/panel/` 返回 200，
 页面里含完整 `api_key`。
 
-7864 / 7865 / 7866 三个端口都只绑 `127.0.0.1`。**本项目的信任边界是"这台机器"，不是"每个端点"**：
-能连上回环端口的进程本来就有同等权限，所以 7866 不额外加 Key 是有意为之，不是漏了
+只绑 `127.0.0.1:7864`。**本项目的信任边界是"这台机器"，不是"每个端点"**：
+能连上回环端口的进程本来就有同等权限，所以本地看板不额外加 Key 是有意为之，不是漏了
 （依据：用户 2026-12-04 明确否决「给本地端口加鉴权」，见 `WORK-LEDGER.md` N-07）。
 
 **一旦把这些端口经反代 / tailscale 暴露给他人，上面的"本机信任边界"就不成立了**——那时
-7866 的免登录必须自己加一层访问控制，不能只靠 `api_key`。
+面板和看板如果暴露到公网，必须自己加一层访问控制，不能只靠 `api_key`。
 
 三种做法：
 
@@ -257,16 +256,15 @@ curl -s http://127.0.0.1:7864/healthz
 trae.example.com {
     @api path /v1/* /healthz
     handle @api {
-        reverse_proxy 127.0.0.1:7865    # 注意：企业号要指到注入壳
+        reverse_proxy 127.0.0.1:7864
     }
     respond 404
 }
 ```
 
-**关键细节**：反代目标要写 **7865**（注入壳），不是 7864，否则企业号全 4001。另外必须开 `underscores_in_headers on`（Nginx）或确保不丢 `session_id` 类头。
+**关键细节**：反代目标写 **7864**。`session_id` 由二进制自己注入，不依赖 header，所以不用担心 Nginx 丢下划线头。
 
-如果确实要远程看面板，反代到 **7866**（有补丁的那个），别反代 7864——7864 是原版面板，
-显示的是积分不是金额。但 7866 免登录，所以反代它时**必须**在反代层加认证。
+远程看面板直接反代 **7864**。注意面板本机免登录只对回环生效——反代过来的请求**必须**自己加认证。
 
 ## 七、成本
 

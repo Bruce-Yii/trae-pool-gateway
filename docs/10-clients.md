@@ -3,14 +3,14 @@
 ## 先记住两行
 
 ```
-Base URL : http://<主机>:7865/v1     ← 客户端一律用 7865（注入壳）
+Base URL : http://<主机>:7864/v1     ← 只有一个端口
 API Key  : config/config.json 的 api_key
 ```
 
 `7864` 是网关本体（面板、内部调用），**客户端不要直连**：企业号缺 `session_id` 会被上游拒成 `4001`。
 个人号直连 7864 能通，但没有缓存。
 
-远程访问（tailnet）时把主机换成 `<主机名>.ts.net`，端口仍是 7865。
+远程访问（tailnet）时把主机换成 `<主机名>.ts.net`，端口仍是 7864。
 
 ## 支持的协议
 
@@ -26,20 +26,20 @@ API Key  : config/config.json 的 api_key
 ### Cherry Studio / ChatBox / ChatWise
 
 - 类型：OpenAI 兼容
-- Base URL：`http://127.0.0.1:7865/v1`
+- Base URL：`http://127.0.0.1:7864/v1`
 - API Key：`config/config.json` 里的 `api_key`
 - 模型：点「获取模型列表」，选 `cn:` 开头的
 
 ### Cline / Roo Code（VS Code 插件）
 
 - Provider：OpenAI Compatible
-- Base URL：`http://127.0.0.1:7865/v1`
+- Base URL：`http://127.0.0.1:7864/v1`
 - Model ID：`cn:DeepSeek-V4.1-Flash`（或其他企业池模型）
 
 ### Claude Code
 
 ```bash
-export ANTHROPIC_BASE_URL="http://127.0.0.1:7865"
+export ANTHROPIC_BASE_URL="http://127.0.0.1:7864"
 export ANTHROPIC_API_KEY="<你的 api_key>"
 claude
 ```
@@ -53,7 +53,7 @@ claude
 ```toml
 [model_providers.trae]
 name = "trae"
-base_url = "http://127.0.0.1:7865/v1"
+base_url = "http://127.0.0.1:7864/v1"
 wire_api = "responses"        # Codex 0.84+ 只认 responses
 env_key = "TRAE_API_KEY"
 ```
@@ -74,7 +74,7 @@ export TRAE_API_KEY="<你的 api_key>"
           promptCacheKeyMode: enabled      # 让 DSH 发 prompt_cache_key（会话粘性用）
           sendSessionAffinityHeaders: true
           sessionAffinityFormat: openai
-        baseURL: http://localhost:7865/v1
+        baseURL: http://localhost:7864/v1
         models:
           - id: cn:DeepSeek-V4.1-Flash-1017-max
             name: DeepSeek-V4.1-Flash-1017
@@ -89,7 +89,7 @@ export TRAE_API_KEY="<你的 api_key>"
 ```bash
 KEY="$(jq -r .api_key config/config.json)"
 
-curl -s http://127.0.0.1:7865/v1/chat/completions \
+curl -s http://127.0.0.1:7864/v1/chat/completions \
   -H "Authorization: Bearer $KEY" \
   -H 'Content-Type: application/json' \
   -d '{"model":"cn:DeepSeek-V4.1-Flash","messages":[{"role":"user","content":"你好"}]}' \
@@ -116,12 +116,12 @@ curl -s http://127.0.0.1:7865/v1/chat/completions \
 
 | 现象 | 原因 | 处置 |
 |---|---|---|
-| `4001 param is invalid` | 用了 7864 | Base URL 改 7865 |
+| `4001 param is invalid` | 二进制没打 `session_id` 补丁 | 用发布方给的二进制，或 `bash scripts/build-patched.sh` |
 | `invalid_api_key` | Key 不对 | 从 `config/config.json` 复制 |
 | `unknown model` | 模型名不在企业池 | 用 `/v1/models` 的 id |
-| 流式无输出但 200 | 上游拒绝帧被包成 200 | 查 7864 日志；确认走的是 7865 |
+| 流式无输出但 200 | 上游拒绝帧被包成 200 | 查 `data/tw2api.log` |
 | 缓存命中 0 | 前缀总在变 / 换号 | 见 [`08-thinking-effort.md`](08-thinking-effort.md) 与 [`07-local-operation.md`](07-local-operation.md) |
-| Claude Code 报 404 | base URL 多写了 `/v1` | 填 `http://host:7865` |
+| Claude Code 报 404 | base URL 多写了 `/v1` | 填 `http://host:7864` |
 
 ## 给多人用
 

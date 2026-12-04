@@ -16,12 +16,9 @@ UPSTREAM_REPO="misakano7545/traework2api-panel"
 # 可测试性：场景测试会重定向这些路径，生产环境用默认值
 UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 PORT="${TW2API_PORT:-7864}"          # 网关端口（参数化：场景测试用独立端口）
-SHIM_PORT="${TW2API_SHIM_PORT:-7865}" # 注入壳端口
-PANEL_PORT="${TW2API_PANEL_PORT:-7866}" # 面板代理端口（免登录 + /cost 看板）
-WANT_SHIM=1                           # --no-shim 跳过（个人号不需要）
+# 2026-12-04：7865/7866 已废弃（功能编进二进制），只剩 7864。
 FORCE=0
 for a in "$@"; do
-  [ "$a" = "--no-shim" ] && WANT_SHIM=0
   [ "$a" = "--force" ] && FORCE=1
 done
 SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
@@ -253,46 +250,6 @@ if [ "$OS" = "darwin" ]; then
   launchctl enable "gui/$(id -u)/com.trae.pool-gateway" 2>/dev/null || true
   STARTED_BY="launchd (com.trae.pool-gateway)"
 
-  if [ "$WANT_SHIM" -eq 1 ]; then
-    # plist 里必须写绝对路径。macOS 的 /usr/bin/python3 是 Xcode CLT 的入口，CLT 没装时不存在，
-    # 那就装上一个 KeepAlive 空转的服务（bootstrap 不报错、进程起不来），所以先探测。
-    SHIM_PY="$(command -v python3 2>/dev/null || true)"
-    if [ -z "$SHIM_PY" ]; then
-      warn "没有 python3，跳过注入壳（个人号不需要；企业号请 brew install python3 后重跑 install.sh）"
-      WANT_SHIM=0
-    fi
-  fi
-  if [ "$WANT_SHIM" -eq 1 ]; then
-    say "安装注入壳 launchd 服务（企业网关 session_id 必需）"
-    cat <<PLIST > "$PLIST_DIR/com.trae.tenant-shim.plist"
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.trae.tenant-shim</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${SHIM_PY}</string>
-    <string>${INSTALL_DIR}/scripts/tenant-shim.py</string>
-  </array>
-  <key>WorkingDirectory</key><string>${INSTALL_DIR}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>TW2API_PORT</key><string>${PORT}</string>
-    <key>TW2API_SHIM_PORT</key><string>${SHIM_PORT}</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${INSTALL_DIR}/data/tenant-shim.log</string>
-  <key>StandardErrorPath</key><string>${INSTALL_DIR}/data/tenant-shim.log</string>
-</dict>
-</plist>
-PLIST
-    launchctl bootout "gui/$(id -u)/com.trae.tenant-shim" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST_DIR/com.trae.tenant-shim.plist" 2>/dev/null \
-      || warn "注入壳 launchctl bootstrap 失败（个人号可忽略）"
-    STARTED_BY="$STARTED_BY + com.trae.tenant-shim"
-  fi
 elif [ "$CAN_SYSTEMD" -eq 1 ]; then
   say "安装 systemd 服务"
   sed -e "s#__DIR__#${INSTALL_DIR}#g" \
@@ -305,37 +262,6 @@ elif [ "$CAN_SYSTEMD" -eq 1 ]; then
   $SUDO systemctl enable --now trae-pool-gateway
   STARTED_BY="systemd"
 
-  if [ "$WANT_SHIM" -eq 1 ]; then
-    if ! command -v python3 >/dev/null 2>&1; then
-      warn "没有 python3，跳过注入壳（个人号不需要；企业号必须装 python3 后重跑）"
-    else
-      say "安装注入壳 systemd 服务（企业网关 session_id 必需）"
-      cat <<UNIT | $SUDO tee "$UNIT_DIR/trae-tenant-shim.service" >/dev/null
-[Unit]
-Description=Trae enterprise gateway session_id shim
-After=trae-pool-gateway.service
-Requires=trae-pool-gateway.service
-
-[Service]
-Type=simple
-User=${RUN_USER}
-WorkingDirectory=${INSTALL_DIR}
-Environment=TW2API_PORT=${PORT}
-Environment=TW2API_SHIM_PORT=${SHIM_PORT}
-ExecStart=/usr/bin/env python3 ${INSTALL_DIR}/scripts/tenant-shim.py
-Restart=always
-RestartSec=5
-StandardOutput=append:${INSTALL_DIR}/data/tenant-shim.log
-StandardError=append:${INSTALL_DIR}/data/tenant-shim.log
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-      $SUDO systemctl daemon-reload
-      $SUDO systemctl enable --now trae-tenant-shim
-      STARTED_BY="$STARTED_BY + trae-tenant-shim"
-    fi
-  fi
 else
   warn "降级为 nohup 前台进程：仅用于验证，重启不自动恢复、不随开机启动"
   warn "要正式常驻，请用 root 或免密 sudo 重新执行：sudo ./scripts/install.sh"
@@ -350,40 +276,8 @@ else
     > "$INSTALL_DIR/data/tw2api.log" 2>&1 < /dev/null &
   echo $! > data/tw2api.pid
   STARTED_BY="nohup (pid $(cat data/tw2api.pid))"
-
-  # 注入壳：企业号客户端实际连的是 7865，降级分支原来**完全没起它**，
-  # 但收尾照旧打印"客户端入口 7865" —— 用户照那个地址配客户端，连接被拒，
-  # 而 docs/11 的排障表会把人引向"WSL localhost 转发失效"，方向全错。
-  # 现在降级分支也起注入壳；起不来就明确说"只有 7864 可用"。
-  SHIM_UP=0
-  if [ "$WANT_SHIM" -eq 1 ]; then
-    if ! command -v python3 >/dev/null 2>&1; then
-      warn "没有 python3，跳过注入壳：本次只有 7864 可用（企业号会 4001）"
-      WANT_SHIM=0
-    else
-      if [ -f data/tenant-shim.pid ] && kill -0 "$(cat data/tenant-shim.pid)" 2>/dev/null; then
-        kill "$(cat data/tenant-shim.pid)" || true
-        sleep 1
-      fi
-      TW2API_PORT="$PORT" TW2API_SHIM_PORT="$SHIM_PORT" \
-        setsid nohup python3 "$INSTALL_DIR/scripts/tenant-shim.py" \
-        >> "$INSTALL_DIR/data/tenant-shim.log" 2>&1 < /dev/null &
-      echo $! > data/tenant-shim.pid
-      STARTED_BY="$STARTED_BY + tenant-shim(pid $(cat data/tenant-shim.pid))"
-    fi
-  fi
 fi
 say "已启动：$STARTED_BY"
-
-# 把"这次装了什么"落盘，给 healthcheck 判轻重用：
-#   wantShim=0（--no-shim，个人号）→ 7865 没起是**预期**，healthcheck 只 warn；
-#   没有这个文件（老安装 / 手工部署）→ 按企业号池处理，7865 没起就是 bad。
-# 不写这个文件，--no-shim 的机器会永久自检失败，等于把一条真实告警变成噪音。
-jq -n --arg mode "$STARTED_BY" --argjson wantShim "$WANT_SHIM" \
-      --arg port "$PORT" --arg shim "$SHIM_PORT" --arg panel "$PANEL_PORT" \
-      --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      '{startedBy:$mode, wantShim:($wantShim==1), ports:{gateway:$port, shim:$shim, panel:$panel}, installedAt:$at}' \
-  > data/install-mode.json 2>/dev/null || warn "写 data/install-mode.json 失败（healthcheck 会按企业号池判 7865）"
 
 # ---------- 等就绪 ----------
 say "等待 /healthz"
@@ -402,27 +296,7 @@ done
 
 KEY="$(jq -r '.api_key' config/config.json)"
 
-# 注入壳是否真的起来了：判据是 /healthz，不是"我调过启动命令"。
-# 打印段原来无条件写"客户端入口 7865"，而 nohup 降级分支根本不启注入壳 ——
-# 承诺一个没在监听的端口，用户只能自己去撞。
-SHIM_OK=0
-if [ "$WANT_SHIM" -eq 1 ]; then
-  for _i in $(seq 1 10); do
-    if curl -fsS --max-time 2 "http://127.0.0.1:${SHIM_PORT}/healthz" >/dev/null 2>&1; then
-      SHIM_OK=1; break
-    fi
-    sleep 1
-  done
-fi
-if [ "$WANT_SHIM" -eq 1 ] && [ "$SHIM_OK" -eq 0 ]; then
-  warn "注入壳 ${SHIM_PORT} 未就绪（日志：data/tenant-shim.log）—— 本次只有 ${PORT} 可用，企业号会 4001"
-fi
-
-if [ "$SHIM_OK" -eq 1 ]; then
-  ENTRY_LINE="客户端入口(企业号)  ：http://127.0.0.1:${SHIM_PORT}/v1"
-else
-  ENTRY_LINE="客户端入口          ：http://127.0.0.1:${PORT}/v1   ← 只有这个可用，${SHIM_PORT} 没起"
-fi
+ENTRY_LINE="客户端入口          ：http://127.0.0.1:${PORT}/v1"
 
 cat <<EOF
 

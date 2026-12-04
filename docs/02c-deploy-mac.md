@@ -227,6 +227,6 @@ xattr -dr com.apple.quarantine ~/trae-pool-gateway/app/tw2api
 
 ## 十二、缓存与企业号
 
-Mac 上的行为和 Linux 完全一致：企业号必须走 `scripts/tenant-shim.py`（7865），客户端指向 `http://localhost:7865/v1`。
+Mac 上的行为和 Linux 完全一致：企业号必须走 `scripts/tenant-shim.py`（7865），客户端指向 `http://localhost:7864/v1`。
 
 个人号走消费端 `api5-normal.mchost.guru`，不强制 `session_id`，但**缓存为 0%**。企业号才有缓存。

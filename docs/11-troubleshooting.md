@@ -10,7 +10,7 @@
 
 | # | 原因 | 确认方法 | 修复 |
 |---|---|---|---|
-| 1 | **请求走了 7864**（缺 `session_id`） | `curl` 打 7865 返回 200 而 7864 返回 4001 | 客户端 Base URL 改 7865 |
+| 1 | **二进制没打 `session_id` 补丁** | 所有请求都回 4001 | 用发布方给的二进制，或 `bash scripts/build-patched.sh` |
 | 2 | 模型名不是企业池名录 | `GET /v1/models` 里搜这个名字，搜不到就是错的 | 用返回的 id |
 | 3 | `config_name` 带了 `cn:` 前缀直连上游 | 只有自己写脚本直连才会遇到 | 上游要裸名（`DeepSeek-V4.1-Flash`） |
 
@@ -19,7 +19,7 @@
 ```bash
 KEY="$(jq -r .api_key config/config.json)"
 # 必须 200
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7865/v1/chat/completions \
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7864/v1/chat/completions \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"model":"cn:DeepSeek-V4.1-Flash","messages":[{"role":"user","content":"hi"}],"max_tokens":8}'
 ```
@@ -40,7 +40,7 @@ Key 没带或不对。用 `jq -r .api_key config/config.json` 取，注意别复
 
 注入壳连不上网关（7864 挂了）。`bash scripts/healthcheck.sh` 看进程；`bash scripts/start-all.sh` 拉起。
 
-如果只有 `/panel/*` 502 而 `/v1/*` 正常 → 是 7866（面板代理）挂了，不是网关。
+如果 `/panel/*` 502 而 `/v1/*` 正常 → 二进制是旧版（面板补丁没编进去）。
 重启面板代理即可，模型不受影响：`bash scripts/start-all.sh --restart-panel`。
 
 ## 二、按现象
@@ -49,7 +49,7 @@ Key 没带或不对。用 `jq -r .api_key config/config.json` 取，注意别复
 
 说明网关活着、上游拒绝。99% 是端点或模型名问题，见 4001 一节。
 
-### Windows 上 `localhost:7865` 连不上（7864 正常）
+### Windows 上 `localhost:7864` 连不上（WSL 内正常）
 
 WSL localhost 转发偶发失效（本机实测过两次）。
 
@@ -61,23 +61,17 @@ wsl -e bash /mnt/d/.../scripts/start-all.sh
 
 ### 面板打不开 / 看板打不开
 
-**先分清是哪个端口。** 面板走 **7866**（面板代理），7865 只是把它转发过去：
+**2026-12-04 起只有一个端口 7864**，原来的 7865/7866 已删除。如果你看到旧文档提到它们，
+那已经过时了。
 
 ```
 7864  网关本体，自带上游原版面板（没有补丁：显示积分、无免登录、倍率列全 —）
-7865  注入壳，/panel/* 与 /cost* 转发给 7866
-7866  面板代理 panel-proxy.py —— 面板补丁 + /cost 看板都在这里
+7864  网关 + 面板（session_id 注入与面板补丁都编进二进制）
 ```
 
 按顺序查：
 
-```bash
-# 1) 面板代理在不在（这是"面板打不开"的第一嫌疑人）
-curl -s -o /dev/null -w '7866/panel/ -> %{http_code}\n' http://127.0.0.1:7866/panel/
-curl -s -o /dev/null -w '7866/cost   -> %{http_code}\n' http://127.0.0.1:7866/cost
-
-# 2) 转发层在不在
-curl -s -o /dev/null -w '7865/panel/ -> %{http_code}\n' http://127.0.0.1:7865/panel/
+curl -s -o /dev/null -w '7864/healthz -> %{http_code}\n' http://127.0.0.1:7864/healthz
 
 # 3) 网关本体在不在
 curl -s -o /dev/null -w '7864/healthz -> %{http_code}\n' http://127.0.0.1:7864/healthz
@@ -85,17 +79,11 @@ curl -s -o /dev/null -w '7864/healthz -> %{http_code}\n' http://127.0.0.1:7864/h
 
 | 结果 | 结论 | 修 |
 |---|---|---|
-| 7866 000、7865/7864 200 | **面板代理挂了**（`healthcheck.sh` 不查它，所以会全绿） | `bash scripts/start-all.sh --restart-panel` |
-| 7866 200、7865 502 | 7865 转发失败（7866 刚好在这一刻挂/重启） | 再打一次；仍 502 → 重启面板代理 |
-| 7866 000、7865 000 | 7865 也挂了 | `bash scripts/start-all.sh` |
-| 7864 000 | 网关本体挂了，7865 的 `/v1` 也会 502 | `bash scripts/start-all.sh` |
-| 7866/panel/ 200 但页面没样式/没补丁 | 面板 JS 注入失败 | 看 `data/panel-proxy.log` |
-| 全部 200 但浏览器打不开 | 浏览器问题，或用了 `https`（面板是 http） | 换 http |
+| 7864 000 | 网关挂了 | `bash scripts/start-all.sh` |
 
-⚠ **不要用 `7866/healthz` 判断面板是否正常**：那个路径会被代理回 7864，
-7864 的 200 会原样返回，看起来「正常」但其实补丁链路没验到。要测就测 `7866/panel/`。
+⚠ **`/panel/` 200 不等于面板正常**：代理会把它回 7864 的 `/healthz`。要看面板真渲染，用浏览器打开。
 
-**改完面板相关代码只重启 7866**，别重启 7865——那会打断正在跑的模型请求：
+**改面板补丁要重编译**：`bash scripts/build-patched.sh`（会重启服务，模型流量中断 2-3 秒）。
 
 ```bash
 bash scripts/start-all.sh --restart-panel
@@ -105,7 +93,7 @@ bash scripts/start-all.sh --restart-panel
 
 先确认三件事：
 
-1. 走的是不是 7865（7864 在企业网关上必然 0）
+1. 二进制有没有 `session_id` 补丁（没打就必然 4001）
 2. 模型是不是企业池名录
 3. 前缀是否稳定（同一会话、同一 system、同一历史）
 
@@ -115,7 +103,7 @@ bash scripts/start-all.sh --restart-panel
 KEY="$(jq -r .api_key config/config.json)"
 BODY='{"model":"cn:DeepSeek-V4.1-Flash","max_tokens":8,"messages":[{"role":"user","content":"'$(printf 'x%.0s' {1..3000})'"}]}'
 for i in 1 2; do
-  curl -s -X POST http://127.0.0.1:7865/v1/chat/completions \
+  curl -s -X POST http://127.0.0.1:7864/v1/chat/completions \
     -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d "$BODY" \
   | jq -c '{prompt:.usage.prompt_tokens, cached:.usage.cached_tokens}'
 done
@@ -168,10 +156,10 @@ bash scripts/healthcheck.sh
 
 输出五段：服务 / 注入壳 / 池子 / 策略 / 提示。哪段 ✗ 就从哪查。
 
-⚠ **`healthcheck.sh` 不检查 7866（面板代理）**，面板挂了它可能全绿。跑完再补一句：
+⚠ **`healthcheck.sh` 只查服务/池子/策略**，面板渲染对不对它管不了。想看面板真状态：
 
 ```bash
-curl -s -o /dev/null -w 'panel(7866) -> %{http_code}\n' http://127.0.0.1:7866/panel/
+curl -s -o /dev/null -w 'panel -> %{http_code}\n' http://127.0.0.1:7864/panel/
 ```
 
 ## 四、收集现场
@@ -180,8 +168,8 @@ curl -s -o /dev/null -w 'panel(7866) -> %{http_code}\n' http://127.0.0.1:7866/pa
 
 ```bash
 tail -100 data/tw2api.log            # 请求日志（含 rid/model/credit）
-tail -50 data/tenant-shim.log        # 壳日志（7865）
-tail -50 data/panel-proxy.log        # 面板代理日志（7866）—— 面板问题先看这个
+tail -50 data/tw2api.log             # 网关日志
+# 面板问题看网关日志（面板已编进二进制）
 bash scripts/healthcheck.sh > /tmp/hc.txt 2>&1
 jq -c '.agent_host, .listen' config/config.json
 ```

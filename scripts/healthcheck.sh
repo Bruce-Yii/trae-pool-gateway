@@ -7,15 +7,13 @@
 #   1. 进程/端口活着
 #   2. 池子没超限（策略层）
 #   3. 策略没被改坏
-#   4. 企业网关注入壳（7865）活着 —— 企业号缓存依赖它
 #
 # 退出码：0 正常 / 1 有问题
 set -uo pipefail
 SYSTEMD_MARKER="${SYSTEMD_MARKER:-/run/systemd/system}"
 cd "$(dirname "$0")/.." || exit 2
 PORT="${TW2API_PORT:-7864}"
-SHIM_PORT="${TW2API_SHIM_PORT:-7865}"
-PANEL_PORT="${TW2API_PANEL_PORT:-7866}"
+# 2026-12-04：7865/7866 已废弃，只剩 7864 一个端口。
 
 FAIL=0
 ok()   { printf '  \033[1;32m✓\033[0m %s\n' "$*"; }
@@ -60,17 +58,6 @@ check_listen() {
   fi
 }
 
-# install.sh 会把"这次装了什么"写进 data/install-mode.json：
-#   wantShim=false（--no-shim，个人号池）→ 7865 没起是**预期**，只 warn
-#   没有这个文件（老安装 / 手工部署）    → 按企业号池处理，7865 没起就是 bad
-# 依据：客户端（DSH / 各种 OpenAI 兼容客户端）配的是 7865，企业号 7864 直接打会
-# 200+event:error code=4001。7865 挂了 = 模型流量全断，不能只 warn 然后 exit 0。
-# 反过来，--no-shim 的机器如果判 bad，每台个人号机器都会永久自检失败，
-# 真实告警会被噪音淹没 —— 那是同一个错误的镜像面。
-WANT_SHIM=""
-if [ -f data/install-mode.json ]; then
-  WANT_SHIM="$(jq -r 'if has("wantShim") then (.wantShim|tostring) else "" end' data/install-mode.json 2>/dev/null || echo "")"
-fi
 
 hdr "服务"
 if curl -fsS --max-time 5 "http://127.0.0.1:${PORT}/healthz" >/dev/null 2>&1; then
@@ -118,43 +105,10 @@ addrs="$(listeners || true)"
 if [ -z "$addrs" ]; then
   warn "既没有 ss 也没有 lsof，跳过监听地址检查（listen 仍由 pool-guard 校验）"
 else
-  # 三个端口全审。原来只审 PORT：7865（客户端真实入口）与 7866（面板 + /cost）
-  # 即使绑到 0.0.0.0 也不会有人报。角色名写进输出，坏了知道坏的是哪一层。
+  # 只审 7864。2026-12-04 起 7865/7866 已废弃（功能编进二进制）。
   check_listen "$PORT" "网关" bad
-  # 7865 的严重度取决于"这次装的是什么"：--no-shim 的机器没起是预期。
-  # 绑定异常仍然在这里报（那跟装没装 shim 无关，是安全问题）；
-  # "没监听"交给下面的注入壳段按 wantShim 分级，避免同一件事报两遍。
-  check_listen "$SHIM_PORT" "注入壳" quiet
-  # 7866 由 start-all.sh 拉起，install.sh 从不装它。没起时 /panel 与 /cost 走
-  # 7865 的转发 → 502，模型不受影响。按 warn 判，但明确说出后果。
-  if printf '%s\n' "$addrs" | grep -qE ":${PANEL_PORT}$"; then
-    check_listen "$PANEL_PORT" "面板代理" warn
-  else
-    warn "面板代理 ${PANEL_PORT} 没在监听：/panel 与 /cost 会 502（模型链路不受影响）。
-       拉起：bash scripts/start-all.sh"
-  fi
 fi
 
-hdr "企业网关注入壳"
-# 判据是 /healthz 通不通，不是"我 grep 到了监听"。
-# 原来整段被 `if [ -n "$addrs" ]` 包住 —— macOS 上既没 ss 也没 lsof 时，
-# 连"注入壳挂了"这句话都不会打印（实测标题下直接空白）。
-if curl -fsS --max-time 5 "http://127.0.0.1:${SHIM_PORT}/healthz" >/dev/null 2>&1; then
-  ok "注入壳 ${SHIM_PORT} 正常（企业号缓存走这里）"
-elif printf '%s\n' "${addrs:-}" | grep -qE ":${SHIM_PORT}$"; then
-  bad "${SHIM_PORT} 在监听但 /healthz 不通（注入壳假活：客户端会 502）"
-elif [ "$WANT_SHIM" = "false" ]; then
-  warn "注入壳 ${SHIM_PORT} 未运行（--no-shim 装的，预期如此；个人号直接用 ${PORT}）"
-else
-  # 这里是本次要修的核心：7865 挂了 = 客户端全断，必须是 bad。
-  if [ -f data/install-mode.json ]; then
-    bad "注入壳 ${SHIM_PORT} 未运行 —— 客户端配的就是这个端口，模型流量已全断。
-       拉起：bash scripts/start-all.sh    日志：data/tenant-shim.log"
-  else
-    bad "注入壳 ${SHIM_PORT} 未运行 —— 没有 data/install-mode.json（老安装/手工部署），
-       按企业号池处理：客户端配的 ${SHIM_PORT} 全断。拉起：bash scripts/start-all.sh"
-  fi
-fi
 hdr "号池规模（策略层）"
 if [ -d auths ]; then
   n="$(find auths -maxdepth 1 -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' ')"
