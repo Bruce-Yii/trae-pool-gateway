@@ -500,11 +500,8 @@ func (p *Panel) appJSWithLocalKey(r *http.Request) []byte {
 # 但 credits 是从登录起就没刷新的坏计数器（台账 D-11：90 分钟不动一分），
 # 而真实额度（元）已经有两个号耗尽。改成显示「已花 ¥X / ¥Y」，积分降级并标注非金额。
 sub("internal/panel/index.html", '''        <div class="stat"><div class="v frac" id="sCredits">-</div><div class="k">积分合计</div></div>''',
-    '''        <div class="stat" title="按官方计费公式从网关 token 台账推算的累计花费（元，已含 5 折）。口径是「经过本网关的流量」，不等于官方账单。"><div class="v frac" id="sCost">-</div><div class="k">已花费用（元）</div></div>
-        <!-- 积分降级：credits 是从登录起就没刷新过的坏计数器（台账 D-11），
-             不能当「还剩多少额度」显示。保留它是因为「积分构成」页仍以积分计。 -->
-        <div class="stat" title="上游积分包剩余/总额。这是积分，不是金额，且该计数器可能长期未刷新（实测 90 分钟不动一分）。真实额度看「已花费用（元）」。"><div class="v frac" id="sCredits">-</div><div class="k">积分（非金额）</div></div>''',
-    "E1a 统计卡加已花费用，积分降级并标注非金额")
+    '''        <div class="stat" title="按官方计费公式从网关 token 台账推算的累计花费（元，已含 5 折）。口径是「经过本网关的流量」，不等于官方账单。"><div class="v frac" id="sCost">-</div><div class="k">已花费用（元）</div></div>''',
+    "E1a 积分卡直接换成已花费用卡（积分已从项目移除）")
 
 sub("internal/panel/app.js", '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
     '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');
@@ -1181,12 +1178,6 @@ sub("internal/panel/app.js", '''  return '¥' + n.toFixed(2);
 # 所以积分不是「次要信息」，是**假信息**。留着只会让人误判额度。
 # 上游结构体里的 credits 字段不能删（删了编译不过），但**所有显示与计算全部移除**。
 
-# ── R1 删积分卡
-# E1 已把它改名成「积分（非金额）」，现在整张卡都不要了 ——
-# 用户原话「这积分就是完全狗屁」，留着「非金额」也是噪声。
-sub("internal/panel/index.html", '''        <div class="stat" title="上游积分包剩余/总额。这是积分，不是金额，且该计数器可能长期未刷新（实测 90 分钟不动一分）。真实额度看「已花费用（元）」。"><div class="v frac" id="sCredits">-</div><div class="k">积分（非金额）</div></div>
-''', '''''', "R1 删积分卡（E1 改名后的那张）")
-
 # ── R2 删「积分到期提醒」整块
 # 它按 credits 算「该日到期」，而 credits 是不刷新的坏计数器，整块全是假数。
 sub("internal/panel/index.html", '''      <!-- 积分到期提醒：''',
@@ -1265,6 +1256,75 @@ sub("internal/panel/app.js", '''    $('sCredits').textContent = cSum + (cTot ? '
     // 会中断整个 loadOverview，导致后面的「已花费用」永远不填充。
     if ($('sCredits')) $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
     "R10 sCredits 判空（否则中断 loadOverview）")
+
+
+# ── R11 删导航「积分构成」整条 li（R3 只删了文字，留下空壳）
+# R3 把 `        积分构成</a></li>` 删成空，但 <li><a href="#packages">...<svg>...</svg>
+# 这段还在 —— 结果「用量」和「配置」之间多一个空白入口。
+sub("internal/panel/index.html", '''      <li><a href="#packages" data-view="packages">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.2 5.4 8 2.5l5.8 2.9v5.2L8 13.5l-5.8-2.9z"/><path d="M2.2 5.4 8 8.3l5.8-2.9M8 8.3v5.2"/></svg>
+''', '''      <!-- 已移除：「积分构成」入口（积分不参与扣费，已从项目移除） -->
+''', "R11 删导航积分构成整条 li")
+
+# ── R13 统计卡布局：9 张挤一行，数值和标题都换行错位
+# 用户原话：「不是不能塞这么多，是你塞的太拥挤了。排版也没对齐。」
+# 改成 flex-wrap + 每张卡最小宽度，让 9 张自动折成 2 行（每行 5 张）。
+sub("internal/panel/index.html", '''    <section class="view" id="view-accounts">
+      <div class="stats">''',
+    '''    <section class="view" id="view-accounts">
+      <!-- 统计卡：9 张挤一行会换行错位（用户实测「塞的太拥挤、排版没对齐」）。
+           改成 flex-wrap + 每卡最小宽度，自动折成多行且每张等宽。 -->
+      <div class="stats" style="display:flex;flex-wrap:wrap;gap:10px">''',
+    "R13a 统计卡容器改 flex-wrap")
+
+
+# ── R13b 统计卡等宽（R13a 只加了 flex-wrap，卡片宽度仍按内容伸缩：65/50/56/282px 不齐）
+# 用户原话：「排版也没对齐，在那个格子里面混乱。」
+# 改成 flex:1 1 150px + 内容居中，每张卡等宽且数值/标题对齐。
+sub("internal/panel/index.html", '''      <div class="stats" style="display:flex;flex-wrap:wrap;gap:10px">''',
+    '''      <div class="stats" style="display:flex;flex-wrap:wrap;gap:10px">
+        <style>
+          /* 统计卡等宽：原来按内容伸缩（65/50/56/282px），数字和标题都错位。
+             flex:1 1 150px = 基础 150px 起，空间够时平均分。 */
+          #view-accounts .stats .stat{flex:1 1 150px;min-width:150px;text-align:center;justify-content:center}
+          #view-accounts .stats .stat .v{display:block;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+          #view-accounts .stats .stat .k{display:block;text-align:center;margin-top:4px}
+        </style>''', "R13b 统计卡等宽 + 内容居中")
+
+# ── R14 模型页默认按已花金额降序（用户要求）
+# 原来默认「上游默认顺序」，用户要「按计费金额顺序」。
+
+
+
+
+# ── R14 模型页默认按已花金额降序（用户要求）
+sub("internal/panel/index.html", '''          <select id="mdSort" aria-label="排序方式">
+            <option value="default">上游默认顺序</option>''',
+    '''          <select id="mdSort" aria-label="排序方式">
+            <option value="cost" selected>已花金额 大 → 小</option>
+            <option value="default">上游默认顺序</option>''',
+    "R14a 模型排序加「已花金额」并默认选中")
+
+sub("internal/panel/app.js", '''  if (f.sort === 'context') out.sort((a, b) => num(b.context_length) - num(a.context_length));''',
+    '''  // cost = 按已花金额降序（没有金额的排最后）—— 这是默认排序：
+  // 用户想知道「哪个模型在烧钱」，而不是上游给的任意顺序。
+  if (f.sort === 'cost') {
+    out.sort((a, b) => {
+      const av = (a.__cost == null ? -1 : num(a.__cost));
+      const bv = (b.__cost == null ? -1 : num(b.__cost));
+      return bv - av;
+    });
+  } else if (f.sort === 'context') out.sort((a, b) => num(b.context_length) - num(a.context_length));''',
+    "R14b mdSortList 加 cost 分支")
+
+# 默认值和重置都要改成 cost（两处）
+sub("internal/panel/app.js", '''let mdFilter = { q: '', realm: '', fn: '', sort: 'default' };''',
+    '''let mdFilter = { q: '', realm: '', fn: '', sort: 'cost' };''',
+    "R14c mdFilter 默认 sort=cost")
+
+sub("internal/panel/app.js", '''  mdFilter = { q: '', realm: '', fn: '', sort: 'default' };''',
+    '''  mdFilter = { q: '', realm: '', fn: '', sort: 'cost' };''',
+    "R14d resetModelFilter 默认 sort=cost")
 
 
 print("  补丁应用成功，共 %d 处：" % len(applied))
