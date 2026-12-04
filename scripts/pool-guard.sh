@@ -36,6 +36,39 @@ if [ "$bt" -ge 1 ] && [ "$bt" -le 2 ]; then ok "breaker_threshold=$bt"; else bad
 bcm="$(jq -r '.pool.breaker_cooldown_max // ""' config/config.json)"
 [ -n "$bcm" ] && ok "breaker_cooldown_max=$bcm" || warn "breaker_cooldown_max 未设置"
 
+# 2b. 策略里其余字段：不校验 = 改了没人拦。
+# 2026-12-04 审计实测：把 agent_host 改回消费端 + host_discovery=true + ttl=1s，
+# pool-guard 仍 rc=0 —— 缓存能不能命中全看这几个字段，必须逐条盯。
+check_eq() {  # $1=字段路径 $2=期望值 $3=说明
+  local got
+  got="$(jq -r "$1 | if . == null then \"__MISSING__\" else tostring end" config/config.json 2>/dev/null)"
+  if [ "$got" = "$2" ]; then ok "$3 = $got"
+  elif [ "$got" = "__MISSING__" ]; then bad "$3 缺失（期望 $2）—— 上游默认值不等于我们的策略"
+  else bad "$3 = $got，策略要求 $2（$4）"
+  fi
+}
+
+check_eq '.schedule.keepalive_enabled' 'false' 'keepalive_enabled' \
+  '企业号 refreshToken 绑设备，保活必 401，累计 3 次 session_dead 就把号 disabled'
+check_eq '.schedule.balance_refresh_enabled' 'true' 'balance_refresh_enabled' '关了就看不到余额变化'
+check_eq '.upstream.agent_host' 'https://console.enterprise.trae.cn' 'agent_host' \
+  '这是缓存能否命中的总开关，改回消费端 = 缓存全废、单价贵 8 倍'
+check_eq '.upstream.host_discovery' 'false' 'host_discovery' '开了会自动改回消费端，把 agent_host 钉死白费'
+check_eq '.session_sticky.ttl' '1h' 'session_sticky.ttl' \
+  '太短会跳号导致前缀缓存失效；20m 对长对话偏短，1h 是实测折中'
+check_eq '.pool.breaker_cooldown' '30m' 'pool.breaker_cooldown' '太短 = 坏号很快回池继续撞'
+check_eq '.pool.degrade_threshold' '3' 'pool.degrade_threshold' '降权阈值'
+check_eq '.cooldown.soft_rate' '60s' 'cooldown.soft_rate' '软冷却起始'
+check_eq '.cooldown.soft_rate_max' '2h' 'cooldown.soft_rate_max' '软冷却上限'
+
+# keepalive_hours / balance_refresh_minutes 是数组/数值，单独看存在性
+kh="$(jq -r '.schedule.keepalive_hours | if . == null then "__MISSING__" else (tostring) end' config/config.json)"
+[ "$kh" = "__MISSING__" ] && warn "keepalive_hours 缺失（keepalive 已关，不影响）" || ok "keepalive_hours=$kh"
+
+brm="$(jq -r '.schedule.balance_refresh_minutes // 0' config/config.json)"
+if [ "$brm" -ge 5 ] && [ "$brm" -le 30 ]; then ok "balance_refresh_minutes=$brm"
+else bad "balance_refresh_minutes=$brm，策略要求 5~30（太密会打上游，太疏看不到变化）"; fi
+
 # 3. 监听地址必须只绑回环（上游默认 ":7864" = 全网卡）
 listen="$(jq -r '.listen // ""' config/config.json)"
 case "$listen" in
@@ -65,15 +98,19 @@ else bad "号数 $n 超过硬上限 $MAX（要更多号：TRAE_POOL_MAX=... 并�
 if [ -d auths ] && [ "$(find auths -maxdepth 1 -name "*.json" | wc -l)" -gt 0 ]; then
   badP=0; unknownP=0
   for f in auths/*.json; do
-    v="$(jq -r '.account.privacyMode // "missing"' "$f" 2>/dev/null)"
+    # 不能用 `.account.privacyMode // "missing"` —— jq 的 // 把 false 当空值，
+    # 于是 false 和 missing 都变成 "missing"，"关闭隐私模式"被降级成"没记录"的 warn。
+    # 2026-12-04 审计实测：privacyMode=false 和删掉该字段都判绿。必须显式三态。
+    v="$(jq -r '.account.privacyMode | if . == null then "missing" elif . == true then "true" elif . == false then "false" else "weird" end' "$f" 2>/dev/null)"
     case "$v" in
       true) ;;
       false) badP=$((badP+1)) ;;
       *) unknownP=$((unknownP+1)) ;;
     esac
   done
+  # 三态都算问题：false = 明确关闭，missing/weird = 记录缺失（无法证明开着）
   [ "$badP" -eq 0 ] && ok "没有关闭隐私模式的号" || bad "有 $badP 个号隐私模式为 false（按项目要求必须开）"
-  [ "$unknownP" -gt 0 ] && warn "$unknownP 个号的 auth 文件没记录隐私模式（老文件），重登一次即可补上" || true
+  [ "$unknownP" -gt 0 ] && bad "$unknownP 个号的 auth 文件没记录 privacyMode —— 无法证明隐私模式开着，重登一次补上" || true
 else
   warn "池子为空，跳过隐私模式检查"
 fi
