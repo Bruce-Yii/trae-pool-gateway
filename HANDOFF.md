@@ -42,15 +42,13 @@ console.enterprise.trae.cn（TRAE 官方）
 ### 步骤
 
 ```bash
-# 1. 拿仓库
+# 1. 克隆仓库
 git clone <这个仓库> /opt/trae-pool-gateway
 cd /opt/trae-pool-gateway
 
-# 2. 准备二进制（二选一）
-#    2a. 从发布方拿到 app/tw2api 直接放进去（推荐，省 5 分钟）
-mkdir -p app && cp /path/to/tw2api app/tw2api && chmod +x app/tw2api
-
-#    2b. 或者自己编译（需要 Go 1.26.10+）
+# 2. 编译二进制（需要 Go 1.26.10+）
+#    这一步会从钉死的 tag 重新 clone 上游源码、打 114 处补丁、编译。
+#    约 3-5 分钟，需要联网。
 bash scripts/build-patched.sh
 
 # 3. 安装（生成 config、装 systemd 单元、起服务）
@@ -59,6 +57,14 @@ bash scripts/install.sh
 # 4. 验收
 bash scripts/healthcheck.sh
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/healthz   # 期望 200
+```
+
+**关于 Go**：`build-patched.sh` 需要 Go 1.26.10+。装法：
+
+```bash
+wget https://go.dev/dl/go1.26.10.linux-amd64.tar.gz
+sudo tar -C /usr/local -xzf go1.26.10.linux-amd64.tar.gz
+export PATH=$PATH:/usr/local/go/bin
 ```
 
 ### 加账号
@@ -72,15 +78,15 @@ http://127.0.0.1:7864/panel/
 
 面板里点「添加账号」，按提示用浏览器登录一个 Trae 账号。**账号凭证只落在 `auths/`，不入库。**
 
-**方式二：CSV 批量加（推荐，有账号表时）**
+**方式二：CSV 批量加（有账号表时，可选）**
 
-如果你有一份账号表（邮箱 + 密码），可以用 `scripts/batch-login.js` 批量登录：
+> ⚠️ 这个方式需要**浏览器自动化**（Playwright + Chrome），因为它模拟真人在授权页填邮箱密码。
+> 如果你只有几个号，用方式一手点更快。号多（10+）才值得上这个。
+
+**前置**：Node.js 18+、Chrome/Chromium、`npm i playwright-core`
 
 ```bash
-# 1. 装 Node 依赖（只有这个脚本需要，网关本体是 Go 二进制）
-npm install
-
-# 2. 准备 CSV：每行「邮箱,密码」，# 开头是注释
+# 1. 准备 CSV：每行「邮箱,密码」，# 开头是注释
 cat > accounts.csv <<'CSV'
 # 企业号清单
 team011125@yiqiai.tech,你的密码
@@ -88,10 +94,11 @@ team011126@yiqiai.tech,你的密码
 CSV
 chmod 600 accounts.csv        # 里面有明文密码，权限收紧
 
-# 3. 批量登录（--delay 20 = 每个号间隔 20 秒，避免风控）
-node scripts/batch-login.js --csv accounts.csv --delay 20 --retry 2
+# 2. 批量登录（--delay 20 = 每个号间隔 20 秒，避免风控）
+#    脚本在 work/ 里（未入库），从发布方拿
+node work/batch-login.js --csv accounts.csv --delay 20 --retry 2
 
-# 4. 验收
+# 3. 验收
 ls auths/                     # 应该出现 trae-<uid>.json
 bash scripts/healthcheck.sh
 ```
@@ -103,7 +110,7 @@ bash scripts/healthcheck.sh
 | `--csv <file>` | — | 账号表路径（每行 `邮箱,密码`） |
 | `--delay <秒>` | 15 | 每个号之间等待，避免触发风控 |
 | `--retry <次>` | 2 | 单个号失败重试次数 |
-| `--headless` | 关 | 无头模式（服务器上没显示器时加这个） |
+| `--headless` | 关 | 无头模式（服务器上没显示器时**必须**加这个） |
 
 **它做了什么**（不是黑盒）：
 
@@ -119,13 +126,13 @@ bash scripts/healthcheck.sh
 
 - CSV 里有**明文密码**，用完删掉，别提交（`.gitignore` 已排除 `*.csv`）
 - 登录态绑设备：`auths/` 里的 token 换机器不能用，所以**每个环境各登录一次**
-- `accessToken` 14 天到期，**每 13 天重跑一次**（`scripts/relogin-due.js` 会自动挑快过期的）
+- `accessToken` 14 天到期，**每 13 天重跑一次**（`work/relogin-due.js` 会自动挑快过期的）
 
 **方式三：续期（13 天后）**
 
 ```bash
 # 自动挑出「快到期」的号重登，每次最多 20 个
-node scripts/relogin-due.js --csv accounts.csv --cycle 13 --max 20
+node work/relogin-due.js --csv accounts.csv --cycle 13 --max 20
 ```
 
 ---
