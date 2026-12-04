@@ -115,6 +115,30 @@ else
   warn "池子为空，跳过隐私模式检查"
 fi
 
+# 6b. 账号可读性：nickname / email 必须非空
+#
+# 2026-12-05 事故：导入 20 个号后只验证了「能调通」，后 10 个号的 nickname 是空串，
+# 面板显示 440290048 而不是 11138 —— 用户拿着 TRAE 后台的邮箱根本找不到对应号。
+# 「有 uid 就够了」是错的：uid 是机器标识，人对不上。
+# 这条检查把「导入脚本静默写空」挡在提交前。
+if [ -d auths ] && [ "$(find auths -maxdepth 1 -name "*.json" | wc -l)" -gt 0 ]; then
+  noNick=""; noMail=""; noUid=""
+  for f in auths/*.json; do
+    n="$(jq -r '.account.nickname // "" | tostring | gsub("^\\s+|\\s+$"; "")' "$f" 2>/dev/null)"
+    e="$(jq -r '.account.email // "" | tostring' "$f" 2>/dev/null)"
+    u="$(jq -r '.account.uid // "" | tostring' "$f" 2>/dev/null)"
+    [ -z "$n" ] && noNick="$noNick $(basename "$f")"
+    [ -z "$e" ] && noMail="$noMail $(basename "$f")"
+    [ -z "$u" ] && noUid="$noUid $(basename "$f")"
+  done
+  [ -z "$noNick" ] && ok "所有号都有 nickname（面板可读）" \
+    || bad "以下号缺 nickname，面板会只显示 uid，人认不出是哪个邮箱：$noNick"
+  [ -z "$noMail" ] && ok "所有号都有 email" \
+    || bad "以下号缺 email：$noMail"
+  [ -z "$noUid" ] && ok "所有号都有 uid" \
+    || bad "以下号缺 uid：$noUid"
+fi
+
 # 7. 权限
 if [ -d auths ]; then
   p="$(perm auths 2>/dev/null || echo '')"

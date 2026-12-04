@@ -1604,6 +1604,93 @@ sub("internal/panel/app.js", '''    const d = await api('usage?hours=' + encodeU
     }''', "R32b loadUsage 并发拉 overview 建 quota 映射")
 
 
+# ── R33 账号昵称兜底：nickname 为空时从邮箱提数字
+#
+# 2026-12-05 事故：后 10 个号导入时 nickname 写成空串，面板显示 440290048，
+# 用户拿着 TRAE 后台的邮箱（team011138@yiqiai.tech）根本找不到对应号。
+#
+# 三道防护，这是第三道（前两道：导入脚本抛错 + pool-guard 检查）。
+# 面板侧必须在数据已经坏了的情况下也能显示可读名字 —— 否则守卫漏一次，
+# 用户面对的就是一屏 uid。
+#
+# 关键发现：auths/*.json 里**一直有 email**，但 internal/auth 的 Auth 结构体
+# 没有这个字段，Unmarshal 时被静默丢弃了。所以要先补字段。
+
+# 1) Auth 结构体加 Email（auths JSON 里有，之前没解析）
+sub("internal/auth/auth.go", '''	UID          string
+	EnterpriseID string
+	Nickname     string''',
+    '''	UID          string
+	EnterpriseID string
+	Nickname     string
+	// Email 账号邮箱。auths/*.json 里一直有这个字段，但结构体没声明，
+	// Unmarshal 时被静默丢弃 —— 面板因此没法在 nickname 为空时兜底显示。
+	// 2026-12-05：10 个号 nickname 是空串，面板只显示 uid，人认不出是哪个邮箱。
+	Email        string''', "R33a Auth 加 Email 字段")
+
+# R33a2：parse 用的匿名 struct 也要加 Email，否则 JSON 解不进来。
+# 这是同一个坑的两半：只改 Auth 结构体，Email 永远是空串。
+sub("internal/auth/auth.go", '''		Account struct {
+			UID          string `json:"uid"`
+			EnterpriseID string `json:"enterpriseId"`
+			Nickname     string `json:"nickname"`
+		} `json:"account"`''',
+    '''		Account struct {
+			UID          string `json:"uid"`
+			EnterpriseID string `json:"enterpriseId"`
+			Nickname     string `json:"nickname"`
+			// Email auths/*.json 里一直有，之前没声明 → 解析时静默丢弃，
+			// 导致面板无法在 nickname 为空时用邮箱数字兜底（2026-12-05）。
+			Email        string `json:"email"`
+		} `json:"account"`''', "R33a2 parse 加 Email")
+
+# R33a3：把解析到的 Email 赋给 Auth
+sub("internal/auth/auth.go", '''		Nickname:     n.Account.Nickname,
+	}, nil''',
+    '''		Nickname:     n.Account.Nickname,
+		Email:        n.Account.Email,
+	}, nil''', "R33a3 赋值 Email")
+
+# 2) accountRow 加 Email 透传给前端
+sub("internal/panel/panel.go", '''	QuotaYuan   float64  `json:"quota_yuan,omitempty"`
+}''',
+    '''	QuotaYuan   float64  `json:"quota_yuan,omitempty"`
+	// Email 账号邮箱，**只给前端做昵称兜底**（不带任何凭证）。
+	// nickname 为空时显示邮箱里的数字（team011138@ → 11138），而不是一串 uid。
+	// 2026-12-05：10 个号的 nickname 是空串，面板只显示 440290048，人认不出。
+	Email string `json:"email,omitempty"`
+}''', "R33b accountRow 加 Email")
+
+sub("internal/panel/panel.go", '''		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil {
+			rows[i].DeviceID = upstream.UGDeviceID(a)''',
+    '''		if a := p.cfg.Pool.AuthByUID(st.UID); a != nil {
+			rows[i].Email = a.Email
+			rows[i].DeviceID = upstream.UGDeviceID(a)''', "R33c 填充 Email")
+
+# 3) 前端：统一显示名函数，三级兜底
+sub("internal/panel/app.js", '''function renderAccounts(list) {''',
+    '''// accName 账号显示名：nickname → 邮箱数字 → uid 前 8 位。
+//
+// 2026-12-05 后 10 个号导入时 nickname 是空串，面板显示 440290048 ——
+// 用户拿着 TRAE 后台的邮箱完全对不上。邮箱里的数字（11138）才是人能认的标识。
+// 永远不返回完整 uid（太长，扫一眼分不出谁是谁）。
+function accName(a) {
+  if (!a) return '';
+  const n = String(a.nickname || '').trim();
+  if (n) return n;
+  const m = String(a.email || '').match(/^[A-Za-z]*0*(\\d+)@/);
+  if (m) return m[1];
+  return String(a.uid || '').slice(0, 8);
+}
+
+function renderAccounts(list) {''', "R33d 新增 accName")
+
+sub("internal/panel/app.js", '''esc(a.nickname || a.uid)''',
+    '''esc(accName(a))''', "R33e 账号表用 accName")
+
+sub("internal/panel/app.js", '''rows.push({ name: a.nickname || a.uid, uid: a.uid, remain, due, exp, days });''',
+    '''rows.push({ name: accName(a), uid: a.uid, remain, due, exp, days });''', "R33f 到期表用 accName")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
