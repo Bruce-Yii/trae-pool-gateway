@@ -1915,6 +1915,9 @@ sub("internal/panel/index.html",
 
 
 
+
+# 加映射函数
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)

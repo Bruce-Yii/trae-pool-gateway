@@ -26,13 +26,13 @@
   ],
   "guardSha256": "f48f949ba4e84c753bee1033a45ad0b66258b1e94e0a075b18c5a0f8a7f33a0a",
   "policySha256": "9d1bb5139ed221d320da810f4910759f8cc0dd58cd4ebce3a6a6513a602e1587",
-  "generatedAt": "2026-12-04T23:07:45Z",
+  "generatedAt": "2026-12-04T23:18:44Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
-    "builtSha256": "c061c072ba1a6dd4f85770b9e71c1a03e3737a61dc8ed10cf98af526f103ce9b",
+    "builtSha256": "acd9eb6d942f4e9de1d206c7ae5a03cef0af91b79ff2703fcecd9e2bb86dac1e",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "40634e28570e0c2ac8e2ed4c14ba97ec946c670ec63d58556698ffdf32940e87",
+    "patchScriptSha256": "6f04c2f527548addaca7cdf1a84301f24e1b498a90c825f36349ac3f7a40c279",
     "patches": [
       "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
       "internal/usage/usage.go: token 累加包进 if ok 分支",
@@ -165,6 +165,6 @@
     "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
     "billingDocRef": "docs/12-billing.md",
     "ledgerRef": "docs/WORK-LEDGER.md",
-    "builtFromPatchScriptSha256": "40634e28570e0c2ac8e2ed4c14ba97ec946c670ec63d58556698ffdf32940e87"
+    "builtFromPatchScriptSha256": "6f04c2f527548addaca7cdf1a84301f24e1b498a90c825f36349ac3f7a40c279"
   }
 }
