@@ -490,6 +490,235 @@ func (p *Panel) appJSWithLocalKey(r *http.Request) []byte {
 	return []byte(prelude + string(appJS))
 }''', "index.go appScript 注入本机免登录")
 
+
+# ═════════ ⑧ 面板可用性修复（2026-12-04 用 Playwright 逐页实测）═════════
+#
+# 以下每一条都来自「打开面板每一页、逐列核对」的实测，注释写明用户会怎么误读。
+# 面板的全部价值在读数准确，读数错了比没读数更糟。
+
+# E1：统计卡「积分合计」放第一排，用户会读成「额度还剩 98.6%，很充裕」。
+# 但 credits 是从登录起就没刷新的坏计数器（台账 D-11：90 分钟不动一分），
+# 而真实额度（元）已经有两个号耗尽。改成显示「已花 ¥X / ¥Y」，积分降级并标注非金额。
+sub("internal/panel/index.html", '''        <div class="stat"><div class="v frac" id="sCredits">-</div><div class="k">积分合计</div></div>''',
+    '''        <div class="stat" title="按官方计费公式从网关 token 台账推算的累计花费（元，已含 5 折）。口径是「经过本网关的流量」，不等于官方账单。"><div class="v frac" id="sCost">-</div><div class="k">已花费用（元）</div></div>
+        <!-- 积分降级：credits 是从登录起就没刷新过的坏计数器（台账 D-11），
+             不能当「还剩多少额度」显示。保留它是因为「积分构成」页仍以积分计。 -->
+        <div class="stat" title="上游积分包剩余/总额。这是积分，不是金额，且该计数器可能长期未刷新（实测 90 分钟不动一分）。真实额度看「已花费用（元）」。"><div class="v frac" id="sCredits">-</div><div class="k">积分（非金额）</div></div>''',
+    "E1a 统计卡加已花费用，积分降级并标注非金额")
+
+sub("internal/panel/app.js", '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
+    '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');
+    // 已花费用（元）：只累加有 credits_yuan 的号（没有 = 该号没有可计价调用，不是花了 0）。
+    // 分母 = 有额度的号数 × 席位额度，与每行「¥X / ¥40.00」的分母一致。
+    const costSum = list.reduce((s, a) => s + (a.credits_yuan != null ? Number(a.credits_yuan) : 0), 0);
+    const quotaSum = list.reduce((s, a) => s + (a.quota_yuan ? Number(a.quota_yuan) : 0), 0);
+    const costEl = $('sCost');
+    if (costEl) {
+      costEl.textContent = (quotaSum > 0 ? fmtYuan(costSum) + ' / ' + fmtYuan(quotaSum) : fmtYuan(costSum));
+      // 超支号数：额度用尽后上游会拒服务（实测 code=4220），必须一眼看到。
+      const over = list.filter(a => a.quota_yuan > 0 && a.credits_yuan != null && a.credits_yuan >= a.quota_yuan).length;
+      if (over > 0) {
+        costEl.textContent += ' · ' + over + ' 个超支';
+        costEl.style.color = 'var(--bad)';
+      }
+    }''', "E1b 统计卡填充已花费用 + 超支计数")
+
+# E6：用量页第二个表头（时段维度）在 index.html 里是静态 DOM，不走 usDimHead()。
+# 只改 app.js 会漏掉它，浏览器实测发现第二个表头仍显示「积分≈」。
+sub("internal/panel/index.html", '''<th title="按官方计费公式推算，不是上游回报值；未收录单价的模型不计入">积分≈</th>''',
+    '''<th title="按官方计费公式推算（元，已含 5 折），不是上游回报值；未收录单价的模型显示 —">费用≈</th>''',
+    "E6 静态时段表头 积分≈ → 费用≈")
+
+# E9/E10：「积分构成」整页误导 —— 10 个号都显示「剩余 472/500 积分」，
+# 看起来额度充裕，但这些积分不参与基础会话扣费（官方明细 223 行全是「基础用量」）。
+sub("internal/panel/index.html", '''    <section class="view" id="view-packages" hidden>
+      <div class="box">''',
+    '''    <section class="view" id="view-packages" hidden>
+      <div class="box" style="border-color:var(--warn)">
+        <div class="note" style="color:var(--warn);padding:10px 12px">
+          ⚠ <b>这些积分不参与基础会话扣费</b>，仅供查看。真实额度看「账号池」页每行的
+          <b>¥金额 / ¥40.00</b>（按官方计费公式从 token 台账推算）。
+          依据：官方用量明细 223 行「消耗来源」全部是「基础用量」，没有一行走积分。
+        </div>
+      </div>
+      <div class="box">''', "E9 积分构成页加警告条")
+
+# E11：配置页 API 密钥明文显示 —— 截图/录屏/共享屏幕即泄漏。
+# 用 type=password 而不是把值替换成星号：后者会让「保存」把星号写进 config。
+sub("internal/panel/index.html", '''            <label class="fld"><span class="lb">API 密钥（config.json 的 api_key）</span>
+              <input name="api_key" placeholder="留空 = 不鉴权（仅本机可访问）" autocomplete="off">
+              <span class="hint">显示的就是文件里的原值；保存后立即生效，本页随即用新密钥继续请求</span></label>''',
+    '''            <label class="fld"><span class="lb">API 密钥（config.json 的 api_key）
+              <button type="button" class="xs" id="btnRevealKey" style="margin-left:8px">显示</button></span>
+              <input name="api_key" id="inpApiKey" type="password" placeholder="留空 = 不鉴权（仅本机可访问）" autocomplete="off">
+              <span class="hint">默认打码，防止截图/录屏/共享屏幕时泄漏。点「显示」展开；
+                展开后就是文件里的原值，保存后立即生效，本页随即用新密钥继续请求</span></label>''',
+    "E11a API 密钥默认打码 + 显示按钮")
+
+sub("internal/panel/app.js", '''function clearKey() {''',
+    '''// 配置页 API 密钥：默认打码（type=password），点「显示」切换成明文。
+// 打码只影响显示，input.value 始终是真实值 —— 保存时不用特殊处理。
+function initKeyReveal() {
+  const btn = $('btnRevealKey'), inp = $('inpApiKey');
+  if (!btn || !inp) return;
+  btn.onclick = () => {
+    const masked = inp.type === 'password';
+    inp.type = masked ? 'text' : 'password';
+    btn.textContent = masked ? '隐藏' : '显示';
+  };
+}
+
+function clearKey() {''', "E11b 密钥显示切换逻辑")
+
+# E4：模型页「倍率」列 48 行全是 —，是死列。倍率是积分口径的概念，
+# 我们已经不用积分算钱，这列没意义。改成「单价」列（用户明确要求）。
+sub("internal/panel/index.html", '''<th class="num" title="上游基准积分倍率（consumption_rate.data.rate，客户端选择器展示的就是它）">倍率</th>''',
+    '''<th class="num" title="输入 / 输出 / 缓存命中 单价（元/百万 token），官方刊例价。未收录显示 —">单价（元/M）</th>''',
+    "E4a 倍率列 → 单价列（表头）")
+
+sub("internal/panel/app.js", '''    // 倍率：上游基准积分倍率（客户端选择器同源）。没有就是上游没给，显示 — 而不是编一个数。
+    // 0 是「限免」的合法值，不能用真值判断（否则限免行会掉成 —，唯一的信息正好被抹掉）。
+    '<td class="num">' + (m.credit_rate != null ? '<b>' + m.credit_rate.toFixed(2) + '×</b>' : '—') + '</td>' +''',
+    '''    // 单价：输入/输出/缓存（元/百万 token），来自官方刊例价表（与 cost_report.py 的 PRICE 逐条一致）。
+    // 未收录显示 —，不编数、不当 0 ——「没收录」和「免费」是两件事。
+    '<td class="num">' + priceCell(m) + '</td>' +''', "E4b 倍率列 → 单价列（行渲染）")
+
+sub("internal/panel/app.js", '''function renderModels() {''',
+    '''// priceCell 模型页单价列：输入 / 输出 / 缓存（元/百万 token）。
+// 数据来自 panel.go 注入的 m.price（[]float64 长度 3），缺省就是没收录。
+function priceCell(m) {
+  const p = m.price;
+  if (!p || !p.length) return '<span style="color:var(--ink-3)" title="官方价表未收录该模型，费用列会显示 —">—</span>';
+  const f = v => (v >= 1 ? v.toFixed(2) : v.toFixed(4)).replace(/\\.?0+$/, '');
+  return '<b>' + f(p[0]) + '</b> / ' + f(p[1]) + ' / ' + f(p[2]);
+}
+
+function renderModels() {''', "E4c 新增 priceCell")
+
+# E4 后端：models handler 给每个模型注入官方单价。
+# 价表复用 usage.officialPricesCNY（与 cost_report.py 的 PRICE 逐条一致），
+# 不新建第二张表 —— 两张表一定会分叉，历史上正是这样出现「同一模型两个价」。
+sub("internal/panel/panel.go", '''	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": p.cfg.Models()})''',
+    '''	// 给每个模型注入官方单价（元/百万 token，输入/输出/缓存），供模型页「单价」列显示。
+	// 未收录的模型不注入 price 字段，前端显示 — 而不是 0：「没收录」和「免费」是两件事。
+	list := p.cfg.Models()
+	for _, m := range list {
+		id, _ := m["id"].(string)
+		if px, ok := usage.OfficialPriceCNY(id); ok {
+			m["price"] = []float64{px[0], px[1], px[2]}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": list})''',
+    "E4d models handler 注入单价")
+
+# pricing.go：把 officialPricesCNY 暴露成查询函数（原本是包内私有 map）。
+sub("internal/usage/pricing.go", '''func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {''',
+    '''// OfficialPriceCNY 查官方刊例价（元/百万 token）：输入、输出、缓存命中。
+// 给面板「单价」列用。未收录返回 false —— 调用方必须显示 —，不许当 0。
+// 与 EstimateYuan 共用 officialPricesCNY，保证「显示的单价」和「算出的金额」同源。
+func OfficialPriceCNY(model string) ([3]float64, bool) {
+	entry, ok := officialPricesCNY[modelKey(model)]
+	return entry, ok
+}
+
+func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {''',
+    "E4e pricing.go 暴露 OfficialPriceCNY")
+
+# modelKey 剥 -max 时只查积分表，导致元表里独有的模型（如 deepseek-v4.1-flash-1017）
+# 带 -max 后缀时查不到价 → EstimateYuan 返回 false → 日志费用列全是 —。
+# 这是 2026-12-04 浏览器实测发现的：request_logs 的 costs 是 [null,null,null]，
+# 而那些请求的模型正是 cn:DeepSeek-V4.1-Flash-1017-max（我们的主力模型）。
+sub("internal/usage/pricing.go", '''	if strings.HasSuffix(key, "-max") {
+		base := strings.TrimSuffix(key, "-max")
+		if _, ok := listPricesCNY[base]; ok {
+			key = base
+		}
+	}''', '''	if strings.HasSuffix(key, "-max") {
+		base := strings.TrimSuffix(key, "-max")
+		// 两张表都要查：listPricesCNY 是积分口径，officialPricesCNY 是元口径。
+		// 只查前者会让「元表里有、积分表里没有」的模型（deepseek-v4.1-flash-1017）
+		// 带 -max 后缀时查不到价，EstimateYuan 返回 false → 面板费用列全是 —。
+		_, inList := listPricesCNY[base]
+		_, inOfficial := officialPricesCNY[base]
+		if inList || inOfficial {
+			key = base
+		}
+	}''', "modelKey 剥 -max 时同时查两张表")
+
+# E13：日志表「积分」列 149 条全空（reqCreditCell 读的是上游积分字段，恒 0）。
+# 改成「费用」列，值由后端按该条 token 现算。
+sub("internal/panel/index.html", '''              <th class="num">耗时</th><th class="num">Token</th><th>工具</th><th class="num">积分</th><th>请求 ID</th>''',
+    '''              <th class="num">耗时</th><th class="num">Token</th><th>工具</th><th class="num" title="按官方计费公式从本次请求的 token 推算（元，已含 5 折）。未收录单价的模型显示 —">费用</th><th>请求 ID</th>''',
+    "E13a 日志表头 积分 → 费用")
+
+# 后端：requestLogs 附带与 entries 等长的 costs 数组。
+# 用平行数组而不是往 reqlog.Event 加字段 —— 那是上游 reqlog 包的结构体，
+# 加字段会污染归档 JSONL 的 schema（老归档读回来字段缺失，历史和新记录不同形）。
+sub("internal/panel/panel.go", '''	writeJSON(w, http.StatusOK, map[string]any{
+		"metrics":  snap,
+		"entries":  entries,
+		"limit":    limit,
+		"archived": archived,
+	})''', '''	// 每条请求的估算费用（元，已含 5 折）。与「用量」页的 credits_yuan 同源
+	// （都是 EstimateYuan → officialPricesCNY）。nil = 未收录单价，前端显示 —。
+	costs := make([]any, len(entries))
+	for i, e := range entries {
+		if y, ok := usage.EstimateYuan(e.Model, e.PromptTokens, e.CompletionTokens, e.CacheHitTokens); ok {
+			costs[i] = y
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"metrics":  snap,
+		"entries":  entries,
+		"costs":    costs,
+		"limit":    limit,
+		"archived": archived,
+	})''', "E13b requestLogs 附带 costs 数组")
+
+# 前端：日志行改用 costs[index]。entries 与 costs 一一对应，用 filter 后的
+# list 索引会错位，所以按 entries 里的原始下标取。
+sub("internal/panel/app.js", '''      '<td class="num">' + reqCreditCell(e) + '</td>' +''',
+    '''      '<td class="num">' + reqYuanCell(e.__cost) + '</td>' +''', "E13c 日志行改用费用单元格")
+
+sub("internal/panel/app.js", '''  tb.innerHTML = list.map(e => {''',
+    '''  // 把后端给的 costs 按原始下标贴回 entry（filter 后 list 的下标会错位）。
+  reqEntries.forEach((e, i) => { e.__cost = (reqCosts && i < reqCosts.length) ? reqCosts[i] : null; });
+  tb.innerHTML = list.map(e => {''', "E13d 按原始下标贴 cost")
+
+sub("internal/panel/app.js", '''let reqEntries = [];''',
+    '''let reqEntries = [];
+// reqCosts 与 reqEntries 等长（后端 requestLogs 的 costs 字段），按 index 对齐。
+let reqCosts = [];''', "E13e 声明 reqCosts")
+
+sub("internal/panel/app.js", '''function reqCreditCell(e) {''',
+    '''// reqYuanCell 费用单元格：null → —（没收录单价），有值 → ¥X.XX。
+function reqYuanCell(v) {
+  if (v == null || !Number.isFinite(Number(v))) {
+    return '<span class="muted" title="该模型未收录官方单价，费用不计入">—</span>';
+  }
+  // 单次请求常常只有 0.0004 元，固定 2 位会全显示成 ¥0.00 —— 那是「没花钱」的错觉。
+  // <0.01 给 4 位；>=0.01 用 fmtYuan（2 位，与面板其它金额一致）。
+  const n = Number(v);
+  if (n === 0) return '<span class="muted" title="本次请求确实没有产生可计价 token">¥0</span>';
+  if (n < 0.01) return '¥' + n.toFixed(4);
+  return fmtYuan(n);
+}
+
+function reqCreditCell(e) {''', "E13f 新增 reqYuanCell")
+
+# 接住后端返回的 costs：renderRequestMetrics 多收一个参数。
+sub("internal/panel/app.js", '''function renderRequestMetrics(m, entries) {''',
+    '''function renderRequestMetrics(m, entries, costs) {
+  // costs 与 entries 等长（后端 requestLogs 的平行数组）。存到模块变量，
+  // 由 renderRequestTable 按原始下标贴回 entry —— filter 后的 list 下标会错位。
+  reqCosts = costs || [];''', "E13g renderRequestMetrics 接收 costs")
+
+# 调用点：把后端返回的 costs 一起传进去。
+sub("internal/panel/app.js", '''    renderRequestMetrics(metrics, recent);''',
+    '''    renderRequestMetrics(metrics, recent, requestRows.costs || []);''',
+    "E13h 调用点传入 costs")
+
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
