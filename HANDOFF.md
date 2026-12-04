@@ -63,12 +63,70 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7864/healthz   # 期�
 
 ### 加账号
 
+**方式一：面板点（一个一个加）**
+
 ```bash
 # 打开面板（本机浏览器）
 http://127.0.0.1:7864/panel/
 ```
 
 面板里点「添加账号」，按提示用浏览器登录一个 Trae 账号。**账号凭证只落在 `auths/`，不入库。**
+
+**方式二：CSV 批量加（推荐，有账号表时）**
+
+如果你有一份账号表（邮箱 + 密码），可以用 `scripts/batch-login.js` 批量登录：
+
+```bash
+# 1. 装 Node 依赖（只有这个脚本需要，网关本体是 Go 二进制）
+npm install
+
+# 2. 准备 CSV：每行「邮箱,密码」，# 开头是注释
+cat > accounts.csv <<'CSV'
+# 企业号清单
+team011125@yiqiai.tech,你的密码
+team011126@yiqiai.tech,你的密码
+CSV
+chmod 600 accounts.csv        # 里面有明文密码，权限收紧
+
+# 3. 批量登录（--delay 20 = 每个号间隔 20 秒，避免风控）
+node scripts/batch-login.js --csv accounts.csv --delay 20 --retry 2
+
+# 4. 验收
+ls auths/                     # 应该出现 trae-<uid>.json
+bash scripts/healthcheck.sh
+```
+
+**参数说明**：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--csv <file>` | — | 账号表路径（每行 `邮箱,密码`） |
+| `--delay <秒>` | 15 | 每个号之间等待，避免触发风控 |
+| `--retry <次>` | 2 | 单个号失败重试次数 |
+| `--headless` | 关 | 无头模式（服务器上没显示器时加这个） |
+
+**它做了什么**（不是黑盒）：
+
+```
+打开 {consoleHost}/authorization（PKCE 授权）
+  → 页面跳 /login，填邮箱密码，勾协议
+  → 点「登录」→「继续使用此账号」
+  → 回调 127.0.0.1:18200/authorize 拿 userJwt
+  → 写 auths/trae-<uid>.json（权限 600）
+```
+
+**注意**：
+
+- CSV 里有**明文密码**，用完删掉，别提交（`.gitignore` 已排除 `*.csv`）
+- 登录态绑设备：`auths/` 里的 token 换机器不能用，所以**每个环境各登录一次**
+- `accessToken` 14 天到期，**每 13 天重跑一次**（`scripts/relogin-due.js` 会自动挑快过期的）
+
+**方式三：续期（13 天后）**
+
+```bash
+# 自动挑出「快到期」的号重登，每次最多 20 个
+node scripts/relogin-due.js --csv accounts.csv --cycle 13 --max 20
+```
 
 ---
 

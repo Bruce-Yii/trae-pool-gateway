@@ -14,3 +14,7 @@ work/
 outputs/
 node_modules/
 __pycache__/
+
+# 账号表含明文密码，绝不入库
+*.csv
+!tests/fixtures/*.csv
