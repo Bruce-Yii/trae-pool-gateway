@@ -1327,6 +1327,50 @@ sub("internal/panel/app.js", '''  mdFilter = { q: '', realm: '', fn: '', sort: '
     "R14d resetModelFilter 默认 sort=cost")
 
 
+# ── R15 统计卡文字溢出（¥200.62 / ¥400.00 · 2 个超支 需要 247px 但只有 160px）
+# 三行显示：金额一行、超支一行，避免挤在一行被 ellipsis 裁掉。
+sub("internal/panel/app.js", '''      costEl.textContent = (quotaSum > 0 ? fmtYuan(costSum) + ' / ' + fmtYuan(quotaSum) : fmtYuan(costSum));
+      // 超支号数：额度用尽后上游会拒服务（实测 code=4220），必须一眼看到。
+      const over = list.filter(a => a.quota_yuan > 0 && a.credits_yuan != null && a.credits_yuan >= a.quota_yuan).length;
+      if (over > 0) {
+        costEl.textContent += ' · ' + over + ' 个超支';
+        costEl.style.color = 'var(--bad)';
+      }''',
+    '''      // 金额和超支分两行：挤一行需要 247px，卡片只有 160px 可用，会被 ellipsis 裁掉。
+      const over = list.filter(a => a.quota_yuan > 0 && a.credits_yuan != null && a.credits_yuan >= a.quota_yuan).length;
+      const money = (quotaSum > 0 ? fmtYuan(costSum) + ' / ' + fmtYuan(quotaSum) : fmtYuan(costSum));
+      if (over > 0) {
+        costEl.innerHTML = '<span style="display:block">' + esc(money) + '</span>' +
+          '<span style="display:block;font-size:12px;color:var(--bad);margin-top:2px">' + over + ' 个超支</span>';
+      } else {
+        costEl.textContent = money;
+      }''', "R15 统计卡金额与超支分两行")
+
+
+# ── R16 统计卡金额再拆行（¥200.75 / ¥400.00 仍需 168px，卡片 160px 可用）
+# 改成：金额一行、总额一行、超支行，三行显示，每行都不超宽。
+sub("internal/panel/app.js", '''      const money = (quotaSum > 0 ? fmtYuan(costSum) + ' / ' + fmtYuan(quotaSum) : fmtYuan(costSum));''',
+    '''      // 「¥200.75 / ¥400.00」需要 168px，卡片只有 160px 可用 —— 拆成两行。
+      const money = quotaSum > 0
+        ? fmtYuan(costSum) + '<span style="font-size:12px;color:var(--ink-3);font-weight:400"> / ' + fmtYuan(quotaSum) + '</span>'
+        : fmtYuan(costSum);''', "R16 金额与总额同处一行但总额缩小字号")
+
+
+# ── R17 修 R16：money 现在含 HTML，必须用 innerHTML 而不是 textContent
+sub("internal/panel/app.js", '''      if (over > 0) {
+        costEl.innerHTML = '<span style="display:block">' + esc(money) + '</span>' +
+          '<span style="display:block;font-size:12px;color:var(--bad);margin-top:2px">' + over + ' 个超支</span>';
+      } else {
+        costEl.textContent = money;
+      }''',
+    '''      // money 现在含 HTML（总额用了小字号），必须走 innerHTML；esc 会把标签转义成文字。
+      const overHtml = over > 0
+        ? '<span style="display:block;font-size:12px;color:var(--bad);margin-top:2px">' + over + ' 个超支</span>'
+        : '';
+      costEl.innerHTML = '<span style="display:block;white-space:nowrap">' + money + '</span>' + overHtml;''',
+    "R17 修 R16 的 textContent/innerHTML 混用")
+
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)

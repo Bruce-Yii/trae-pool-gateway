@@ -26,13 +26,13 @@
   ],
   "guardSha256": "028e511781ced6891d9e6dacb6d9ce1a5faf74dd46337092f65908eb773feb4f",
   "policySha256": "7ffc7641f1818d1a8f3f8159d56cd9f84dd05a6d9e2186e576f02ba828c92f0c",
-  "generatedAt": "2026-12-04T03:28:34Z",
+  "generatedAt": "2026-12-04T03:33:51Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
-    "builtSha256": "4daf71a860b48d0925409ea3a3f02099a8cfd905d1d7c7054b3972b8ab337121",
+    "builtSha256": "cfe89a409447967d518e85e715d84805b3aeaed381f8d0650bd7c8e4a34a6da6",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "bec9f45a640bd54f27295ad8b53da4a1c02feeef92d12a393062c1e955a1be80",
+    "patchScriptSha256": "2a92f5ff4b7ca8122e08bbbc2b31e66fcf73fef41ea6d9d10025ebf252df1023",
     "patches": [
       "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
       "internal/usage/usage.go: token 累加包进 if ok 分支（失败不再计入正常台账）",
