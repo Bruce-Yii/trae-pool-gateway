@@ -221,13 +221,34 @@ API Key :  install.sh 打印出来的那个（或 config/config.json 的 api_key
 │   ├── reuse-guard.sh            # 复用守卫：十条硬规则，违反即失败
 │   ├── apply-policy.sh           # 面板改写配置后回滚策略
 │   ├── tenant-shim.py            # 企业网关 session_id 注入壳（7865）
-│   ├── start-all.sh              # 本机一键启动（网关 + 壳 + 用量快照）
+│   ├── panel-proxy.py            # 面板代理：免登录注入 + /cost 看板（7866）
+│   ├── cost_report.py            # **计费唯一实现**：官方单价表 + 官方公式（含 5 折）
+│   ├── build-patched.sh          # 源码级补丁构建（改 app.js/panel.go/usage.go 后重编）
+│   ├── install-hooks.sh          # 装 pre-push 钩子（克隆后第一件事）
+│   ├── start-all.sh              # 本机一键启动（网关 + 壳 + 面板 + 用量快照）
 │   ├── snapshot-usage.sh         # 每 10 分钟把用量落盘
 │   ├── build-from-source.sh      # macOS 从源码构建（上游无 darwin 包）
 │   └── backup.sh                 # auths/data/config 打包，保留 14 份
-├── tests/smoke.sh                # 仓库自检：语法 + pool-guard 通过与失败路径
+├── tests/
+│   ├── smoke.sh                  # 仓库自检：语法 + pool-guard 通过与失败路径
+│   └── scenarios.sh              # 场景矩阵 18 条（端口/systemd 双隔离，不碰生产）
+├── deploy/
+│   ├── trae-pool-gateway.service      # systemd 单元（Linux）
+│   └── com.trae.pool-gateway.plist.example  # launchd 单元（macOS）
 └── UPSTREAM.md                   # 上游版本钉扎与替换方案
 ```
+
+### 计费与台账文档（后加的，不在上面树里）
+
+| 文件 | 是什么 |
+|---|---|
+| `docs/12-billing.md` | 计费口径的**唯一权威说明**：官方公式、5 折实现、对账方法、窗口定义 |
+| `docs/WORK-LEDGER.md` | 协作台账：当前共识 / 决定 D-01~D-11 / 用户原话 / 错题闭环 |
+| `docs/PROJECT.md` | 项目定位：在做什么、卡在哪、要做成什么样 |
+| `docs/PROBLEMS.md` | 审计发现的项目缺陷 |
+| `docs/AUDIT-2026-12-04.md` | 59 条审计缺陷汇总 |
+| `docs/REFLECTIONS.md` | agent 错误模式（20 条，归六类） |
+| `docs/TODO.md` | 待办优先级 |
 
 `src/` `tests/` `work/` `outputs/` 由工作区模板生成，本方案不写代码，留空。
 
