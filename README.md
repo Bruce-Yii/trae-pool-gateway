@@ -72,7 +72,7 @@
 | Trae 协议、OAuth、ExchangeToken | 部署形态（家宽/服务器/笔记本） |
 | 号池调度、冷却、会话粘性 | 策略（10 号上限、签到关、熔断阈值） |
 | OpenAI / Anthropic 协议转换 | 网络与安全（Tailscale、只绑回环、防火墙） |
-| 面板、用量、积分 | 运维（备份、自检、runbook） |
+| 面板、用量 | 运维（备份、自检、runbook） |
 | `config.example.json` | `config/policy.jq` 覆盖层 |
 
 具体纪律三条：
