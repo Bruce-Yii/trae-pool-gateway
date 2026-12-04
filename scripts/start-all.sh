@@ -34,6 +34,7 @@ snap_pids() {
   pgrep -f "$LOCAL_DIR/scripts/snapshot-usage.sh" 2>/dev/null || true
 }
 
+PORT="${TW2API_PORT:-7864}"
 MODE="${1:-start}"
 
 # macOS 由 launchd 托管（install.sh 装好 plist）。本脚本依赖 setsid（util-linux，macOS 没有）
@@ -50,16 +51,16 @@ fi
 
 status() {
   # 2026-12-04：7865（session_id 注入壳）和 7866（面板代理）已废弃。
-  # 两个功能都编进了 app/tw2api，现在只有一个端口 7864。
+  # 两个功能都编进了 app/tw2api，现在只有一个端口。
   local gw snap
   gw="$(gw_pids | head -1 || true)"
   snap="$(snap_pids | head -1 || true)"
-  printf 'gateway(7864): %s\n' "${gw:-down}"
+  printf 'gateway(%s): %s\n' "$PORT" "${gw:-down}"
   printf 'snapshot     : %s\n' "${snap:-down}"
-  ss -ltn 2>/dev/null | grep -E ':7864 ' || echo "（无监听）"
+  ss -ltn 2>/dev/null | grep -E ":${PORT} " || echo "（无监听）"
   local h1
-  h1="$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:7864/healthz 2>/dev/null || true)"
-  printf 'healthz: 7864=%s\n' "${h1:-000}"
+  h1="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/healthz" 2>/dev/null || true)"
+  printf 'healthz: %s=%s\n' "$PORT" "${h1:-000}"
 }
 
 stop_all() {

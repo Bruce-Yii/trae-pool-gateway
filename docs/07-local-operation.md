@@ -22,11 +22,14 @@ API Key 在 `config/config.json` 的 `api_key`。面板本机免登录（源码�
 ## 启动 / 停止
 
 ```bash
-bash scripts/start-all.sh            # 幂等：网关(7864) + 用量快照
+bash scripts/autostart.sh            # 幂等：起网关+快照，并拉起看门狗（开机自启用这个）
+bash scripts/start-all.sh            # 只起网关+快照，不管看门狗
 bash scripts/start-all.sh --status   # 看进程状态与 healthz
 bash scripts/start-all.sh --restart  # 重启全部
 bash scripts/start-all.sh --stop     # 停止全部
 ```
+
+`start-all.sh --status` 认 `TW2API_PORT`，端口改了也能查（不再硬编码 7864）。
 
 **成本看板**（可选，独立进程，不占 7864）：
 
@@ -36,10 +39,48 @@ python3 scripts/cost_report.py --port 7867      # 换端口
 python3 scripts/cost_report.py                  # 或者只看终端表格
 ```
 
-Windows 开机自启：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\trae-pool-gateway.vbs`
-（登录后调用 `wsl.exe -e bash .../scripts/start-all.sh`，约 15 秒可用）
+## 开机自启与自动恢复
 
-WSL 的 localhost 转发偶尔失效（Windows 访问 `localhost:7864` 返回 000）：`wsl --shutdown` 后重新触发启动项即可。
+Windows 启动项：`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\trae-pool-gateway.vbs`
+
+它调 `scripts/autostart.sh`，做两件事：
+
+1. `start-all.sh` —— 起网关 + 用量快照
+2. 拉起 `scripts/watchdog.sh` —— **进程崩了自动重启**
+
+### 为什么要有看门狗
+
+开机自启只跑一次。如果 `tw2api` 之后崩溃、被 OOM 杀掉、或被误杀，**没有任何东西会重启它** ——
+表现就是"机器明明开着，网关却挂了"（2026-12-05 就是这样：晚上 19:34 还在跑，早上发现不通）。
+
+看门狗每 30 秒查一次 `/healthz`，**连续 3 次失败**（约 90 秒）才执行 `start-all.sh --restart`，
+避免上游抖动误判。日志：`data/watchdog.log`。
+
+```bash
+# 看门狗状态
+pgrep -af watchdog.sh
+tail -20 data/watchdog.log
+
+# 只检查一次（rc=0 健康）
+bash scripts/watchdog.sh --once
+```
+
+### 实测
+
+- 沙箱用真实二进制 `kill -9` 网关 → **5 秒内自动恢复**
+- 生产间隔 30s × 3 次阈值 → 最坏约 90 秒恢复
+
+### 开机空窗（看门狗管不到）
+
+Windows 启动 → WSL 冷启动 → 加载 20 个账号，**约 2.5 分钟**（实测 03:18:30 启动，03:21:03 就绪）。
+这段时间客户端会连不上，属预期。看门狗从 autostart 跑完才开始工作。
+
+### WSL localhost 转发失效
+
+Windows 访问 `localhost:7864` 返回 000、但 WSL 内 `curl 127.0.0.1:7864` 正常：
+`wsl --shutdown` 后重新触发启动项（或直接跑 `bash scripts/autostart.sh`）。
+
+> 注意：`wsl --shutdown` 会杀掉 WSL 里所有进程，之后必须重跑 `autostart.sh`。
 
 ## 为什么只剩一个端口
 
