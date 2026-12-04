@@ -364,6 +364,132 @@ function fmtYuanCell(v) {
 
 function fmtCredits(v) {''', "新增 fmtYuanCell")
 
+# ───────────────── ⑥ payload.go：session_id 注入 ─────────────────
+#
+# 企业租户网关（console.enterprise.trae.cn）强制要求每个 llm_utils_chat 请求带
+# session_id，缺失直接回 200 + event:error code=4001。
+#
+# 这件事原来是在外面套一个 Python 壳（scripts/tenant-shim.py，7865）做的。
+# 但 app/tw2api 是我们自己编译的代码，不是不能碰的第三方产物 —— 直接在这里改，
+# 少一个进程、少一个故障点（那个壳是历史上所有"服务挂了"事故的所在地）。
+sub("internal/upstream/payload.go", '''import (
+	"encoding/json"
+	"log"
+	"slices"
+	"strings"
+)''', '''import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+)''', "payload.go 引入 crypto/rand + fmt + time")
+
+sub("internal/upstream/payload.go", '''	obj["model"] = model
+
+	normalizeToolChoice(obj)''', '''	obj["model"] = model
+
+	// 企业租户网关强制要求 session_id，缺失直接回 200 + event:error code=4001。
+	// 个人域不要求，带上也无害。内容不重要（2026-12-03 实测：随机 UUID 与固定值的
+	// 前缀缓存命中率都是 100%），它只是关联字段。客户端带了就尊重，没带才补。
+	if s, _ := obj["session_id"].(string); strings.TrimSpace(s) == "" {
+		obj["session_id"] = newSessionID()
+	}
+
+	normalizeToolChoice(obj)''', "payload.go 注入 session_id")
+
+sub("internal/upstream/payload.go", '''// DefaultConfigName 默认模型（glm-5.2，实测可用）。
+const DefaultConfigName = "glm-5.2"''', '''// DefaultConfigName 默认模型（glm-5.2，实测可用）。
+const DefaultConfigName = "glm-5.2"
+
+// newSessionID 生成 UUIDv4 形态的会话 ID。
+//
+// 企业网关要求 session_id 存在，但不校验内容（实测随机值与固定值的缓存命中率
+// 都是 100%）。用 crypto/rand 拼一个标准 v4 即可，不必引入 uuid 依赖。
+func newSessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// 极端情况（/dev/urandom 不可用）：退回时间戳，仍满足「存在且唯一」。
+		return fmt.Sprintf("sess-%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}''', "payload.go 新增 newSessionID")
+
+# ───────────────── ⑦ index.go：本机免登录（替代 7866 的运行时注入）─────────────────
+#
+# 面板「打开就要输 key」的根因不是前端不会存（它存在 localStorage），而是
+# 首次访问时 localStorage 是空的。原来靠 7866 那个 Python 代理在 app.js 末尾追加
+# 一段脚本去写 localStorage —— 但那段在 boot() 之后才执行，DOMContentLoaded 可能
+# 已经触发，读到的还是空 key。
+#
+# 现在改成服务端注入：**只有回环请求**才在 app.js 最前面插一行写 localStorage。
+# 少一个进程（7866 只剩 /cost 看板），也修掉了注入时机。
+sub("internal/panel/index.go", '''import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"net/http"
+	"strings"
+)''', '''import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"strings"
+)''', "index.go 引入 encoding/json")
+
+sub("internal/panel/index.go", '''func (p *Panel) appScript(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(appJS)
+}''', '''func (p *Panel) appScript(w http.ResponseWriter, r *http.Request) {
+	setSecurityHeaders(w)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(p.appJSWithLocalKey(r))
+}
+
+// appJSWithLocalKey 返回 app.js；**只有回环请求**才在最前面注入一行「本机免登录」。
+//
+// 为什么在服务端注入而不是让前端自己去要 key：
+//   - 前端要多发一次请求，还得处理失败路径；
+//   - 注入的这行在 app.js 任何代码之前执行，localStorage 先写好，
+//     storedKey() 首次读就是对的（历史上把注入追加在文件末尾，boot() 先跑，读到的还是空）。
+//
+// 为什么只给回环：
+//   - 面板经 tailnet/公网暴露时，任何人打开页面都会拿到明文 key —— 等于把管理员钥匙
+//     写在 HTML 里。回环之外必须自己输 key（或走 tailnet 的身份层）。
+//   - 判据用 isLoopback(r)，与 authorized() 同一套。
+//
+// key 为空（未配置）时不注入：那时 authorized() 走「空密钥=只信本机」分支，
+// 本来就不需要 key。
+func (p *Panel) appJSWithLocalKey(r *http.Request) []byte {
+	key := p.key()
+	if key == "" || !isLoopback(r) {
+		return appJS
+	}
+	// json.Marshal 而不是手拼引号：key 里出现 " 或 \\ 时手拼会生成非法 JS。
+	quoted, err := json.Marshal(key)
+	if err != nil {
+		return appJS
+	}
+	prelude := "(function(){try{localStorage.setItem('tw2a_key'," + string(quoted) +
+		");}catch(e){}})();\\n"
+	// 'use strict' 必须在最前（它在 app.js 首行），插在它之后。
+	if s := string(appJS); strings.HasPrefix(s, "'use strict';") {
+		return []byte("'use strict';\\n" + prelude + s[len("'use strict';"):])
+	}
+	return []byte(prelude + string(appJS))
+}''', "index.go appScript 注入本机免登录")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
