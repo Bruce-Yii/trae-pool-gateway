@@ -32,10 +32,13 @@ while true; do
 
     if [ "$IMPOSSIBLE" = "yes" ]; then
       # 拒绝写入，但留痕——否则事后无法区分"本来没数据"和"数据被拒了"
-      printf '{"ts":"%s","invalid":true,"reason":"all_zero_credits"}\n' "$TS" >> "$OUT"
+      printf '{"ts":"%s","invalid":true,"reason":"all_zero_credits"}\n' "$TS" >> "$OUT" \
+        || echo "[snapshot] $TS 写 invalid 行失败（磁盘满/权限？）" >&2
       echo "[snapshot] $TS 拒绝写入：余额全 0 但额度非 0，疑似网关重启未就绪" >&2
     else
-      printf '%s' "$body" | jq -c --arg ts "$TS" \
+      # 写入失败不许静默：原来 `|| true` 会把磁盘满/权限错吞掉，
+      # 表现是「快照在跑但历史不增长」，事后查不出来。
+      if printf '%s' "$body" | jq -c --arg ts "$TS" \
         '{ts:$ts, healthy, total, usage_hours,
           accounts: [.accounts[] | {
             uid, credits,
@@ -43,7 +46,14 @@ while true; do
             requests: (.usage.requests // 0),
             prompt: (.usage.prompt_tokens // 0),
             cache: (.usage.cache_hit_tokens // 0)
-          }]}' >> "$OUT" 2>/dev/null || true
+          }]}' >> "$OUT" 2>/tmp/snapshot-err.$$
+      then
+        :
+      else
+        echo "[snapshot] $TS 写入失败：$(cat /tmp/snapshot-err.$$ 2>/dev/null | head -1)" >&2
+        rm -f /tmp/snapshot-err.$$
+      fi
+      rm -f /tmp/snapshot-err.$$
     fi
   fi
   sleep "$INTERVAL"
