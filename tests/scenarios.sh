@@ -30,6 +30,12 @@ ISOLATED_UNIT_ROOT="$(mktemp -d /tmp/traescene-units.XXXXXX)"
 export SYSTEMD_UNIT_DIR="$ISOLATED_UNIT_ROOT"
 export SYSTEMD_MARKER=/nonexistent
 
+# 沙箱是用 tar 复制的，没有 .git。reuse-guard 遇到「没有 .git」默认是**硬失败**
+# （因为 tar 分发 / checkout 出错时 10 条规则会全部静默通过，那是最危险的假阳性）。
+# 但沙箱本来就该没有 .git，所以要显式声明身份——这是「我知道我在跑副本」，
+# 不是「我为了让检查通过而关掉守卫」。
+export REUSE_GUARD_SANDBOX=1
+
 # 真实 unit 目录的"指纹"，跑完要断言它没被动过。
 REAL_UNIT="/etc/systemd/system/trae-pool-gateway.service"
 unit_fingerprint() {
@@ -255,7 +261,10 @@ kill_service
 hdr "S7 已有机号时重装（auths/ 不能被清掉）"
 new_sandbox; SB7="$_SB"
 mkdir -p "$SB7/auths"
-printf '{"userId":"demo"}\n' > "$SB7/auths/demo.json"
+# 夹具要带上 privacyMode=true —— pool-guard 现在把「缺失」判 bad 而不是 warn
+# （缺失无法证明隐私模式开着，比照关掉处理）。旧夹具只有 userId，
+# 2026-12-04 收紧校验后 S7 因此失败，属于夹具没跟上语义变化。
+printf '{"account":{"uid":"demo","privacyMode":true},"userId":"demo"}\n' > "$SB7/auths/demo.json"
 ( cd "$SB7" && SYSTEMD_MARKER=/nonexistent bash scripts/install.sh --no-shim ) > "$SB7/install.log" 2>&1; rc=$?; out="$(cat "$SB7/install.log" 2>/dev/null)"
 if [ "$rc" -eq 0 ] && [ -f "$SB7/auths/demo.json" ]; then
   ok "重装保留 auths/"

@@ -35,8 +35,21 @@ file_sha() {
 
 # 所有规则都基于 `git ls-files` / `git grep`。没有 .git 时它们会静默返回空，
 # 于是 10 条全部"通过"——这是最危险的假阳性（tar 分发、CI checkout 出错都会命中）。
+#
+# 但要区分两种「没有 .git」：
+#   ① 真的丢了仓库（tar 分发、checkout 失败）→ 必须失败，否则等于没守卫
+#   ② 场景矩阵的沙箱（tar 复制的临时副本）→ 本来就该没有 .git，不能因此拒绝
+# 判据：沙箱会用 REUSE_GUARD_SANDBOX=1 显式声明。这是「我知道我在跑副本」，
+# 不是「我为了让检查通过而关掉它」——两者语义完全不同，后者仍是禁止的
+# （AGENTS.md 第 8 条）。
 if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  if [ "${REUSE_GUARD_SANDBOX:-0}" = "1" ]; then
+    warn "沙箱模式（REUSE_GUARD_SANDBOX=1）：没有 .git，跳过所有基于 git 的规则"
+    printf '\033[1;33m复用纪律：沙箱模式，git 规则未执行\033[0m\n'
+    exit 0
+  fi
   bad "当前目录不是 git 仓库 —— 守卫的 10 条规则全部无法执行"
+  printf '      如果这是场景矩阵的沙箱，设 REUSE_GUARD_SANDBOX=1 显式声明\n'
   printf '\033[1;31m复用纪律不通过\033[0m —— 缺 .git，不是合规\n'
   exit 1
 fi
