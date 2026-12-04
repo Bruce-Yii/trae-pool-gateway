@@ -78,15 +78,17 @@ http://127.0.0.1:7864/panel/
 
 面板里点「添加账号」，按提示用浏览器登录一个 Trae 账号。**账号凭证只落在 `auths/`，不入库。**
 
-**方式二：CSV 批量加（有账号表时，可选）**
+**方式二：CSV 批量加（有账号表时）**
 
-> ⚠️ 这个方式需要**浏览器自动化**（Playwright + Chrome），因为它模拟真人在授权页填邮箱密码。
-> 如果你只有几个号，用方式一手点更快。号多（10+）才值得上这个。
+仓库里带了 `scripts/batch-login.js`，用 CSV 一次加完。
 
 **前置**：Node.js 18+、Chrome/Chromium、`npm i playwright-core`
 
 ```bash
-# 1. 准备 CSV：每行「邮箱,密码」，# 开头是注释
+# 1. 装依赖
+npm i playwright-core
+
+# 2. 准备 CSV：每行「邮箱,密码」，# 开头是注释
 cat > accounts.csv <<'CSV'
 # 企业号清单
 team011125@yiqiai.tech,你的密码
@@ -94,14 +96,16 @@ team011126@yiqiai.tech,你的密码
 CSV
 chmod 600 accounts.csv        # 里面有明文密码，权限收紧
 
-# 2. 批量登录（--delay 20 = 每个号间隔 20 秒，避免风控）
-#    脚本在 work/ 里（未入库），从发布方拿
-node work/batch-login.js --csv accounts.csv --delay 20 --retry 2
+# 3. 批量登录（--delay 20 = 每个号间隔 20 秒，避免风控）
+node scripts/batch-login.js --csv accounts.csv --delay 20 --retry 2
 
-# 3. 验收
+# 4. 验收
 ls auths/                     # 应该出现 trae-<uid>.json
 bash scripts/healthcheck.sh
 ```
+
+> 它用浏览器自动化，因为 Trae 的授权页要求真人填邮箱密码 + 勾协议。
+> 服务器上没显示器就加 `--headless`。
 
 **参数说明**：
 
@@ -126,13 +130,13 @@ bash scripts/healthcheck.sh
 
 - CSV 里有**明文密码**，用完删掉，别提交（`.gitignore` 已排除 `*.csv`）
 - 登录态绑设备：`auths/` 里的 token 换机器不能用，所以**每个环境各登录一次**
-- `accessToken` 14 天到期，**每 13 天重跑一次**（`work/relogin-due.js` 会自动挑快过期的）
+- `accessToken` 14 天到期，**每 13 天重跑一次**（`scripts/relogin-due.js` 会自动挑快过期的）
 
 **方式三：续期（13 天后）**
 
 ```bash
 # 自动挑出「快到期」的号重登，每次最多 20 个
-node work/relogin-due.js --csv accounts.csv --cycle 13 --max 20
+node scripts/relogin-due.js --csv accounts.csv --cycle 13 --max 20
 ```
 
 ---
@@ -214,7 +218,7 @@ python3 scripts/cost_report.py       # 命令行费用报表
 ### 有
 
 ```
-scripts/    18 个脚本（安装、守卫、构建、备份、报表）
+scripts/    20 个脚本（安装、守卫、构建、备份、报表）
 docs/       24 篇部署与运维文档（另有 169 篇官方文档副本在 docs/upstream/）
 config/     policy.jq（策略补丁，install.sh 会把它应用到 config.json 上）
 tests/      场景矩阵 15 条（install/healthcheck 改动必须跑）
