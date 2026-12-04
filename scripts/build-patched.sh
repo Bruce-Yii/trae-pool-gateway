@@ -1496,6 +1496,114 @@ sub("internal/panel/app.js", '''function dedupeMax(list) {
 }''', "R27 修 dedupeMax 误伤 qwen4-max")
 
 
+# ── R28 修 sCheckin / sSchedule 的 null 引用（R18 删卡后 loadOverview 中断）
+# R18 删了「签到冷却」「下次签到」两张卡，但 loadOverview 里还在给它们赋值：
+#   $('sCheckin').textContent = ...
+#   $('sSchedule').textContent = ...
+# 每个都抛 TypeError，**中断整个 loadOverview** → 账号表永远不渲染。
+#
+# 这是本轮最严重的回归：用户看到「账号池被清空了」。
+# 教训：删 DOM 元素后必须扫一遍所有 $('id') 引用，不能只修报错的那一个。
+sub("internal/panel/app.js", '''    $('sCheckin').textContent''',
+    '''    if ($('sCheckin')) $('sCheckin').textContent''',
+    "R28a sCheckin 判空")
+
+sub("internal/panel/app.js", '''    $('sSchedule').textContent''',
+    '''    if ($('sSchedule')) $('sSchedule').textContent''',
+    "R28b sSchedule 判空")
+
+
+# ── R29 修 sSchedule.parentElement 的 null 引用（R28b 只判了赋值那行，没判 .parentElement）
+# 这是本轮第二次同类错误：删了元素但没扫全所有引用。
+# 第 569 行 `$('sSchedule').parentElement.title = ...` 没有判空 → TypeError → 中断 loadOverview。
+sub("internal/panel/app.js", '''    $('sSchedule').parentElement.title = '签到 ' + (sch.checkin_enabled ? (sch.checkin_hours || []).join('/') + ' 时' : '已关') +''',
+    '''    if ($('sSchedule')) $('sSchedule').parentElement.title = '签到 ' + (sch.checkin_enabled ? (sch.checkin_hours || []).join('/') + ' 时' : '已关') +''',
+    "R29 sSchedule.parentElement 判空")
+
+# ── R30 自动检查：删掉的元素 ID 与代码引用做比对（防止第四次同类错误）
+# 这条补丁不改功能，只加一个开发期自检：loadOverview 开头扫一遍所有 $('id')，
+# 把不存在的 id 打到 console.warn，下次一开面板就能看到「哪个 id 被删了但还在用」。
+sub("internal/panel/app.js", '''async function loadOverview(quiet) {''',
+    '''// checkMissingIds 开发期自检：把代码里引用但 HTML 里不存在的 id 打出来。
+//
+// 为什么需要：2026-12-04 连续三次删 DOM 元素后忘了清理 $('id') 引用
+// （sCredits / sCheckin / sSchedule），每次都抛 TypeError 中断整个 loadOverview，
+// 表现是「账号池被清空」。人眼扫 100 个引用不现实，让代码自己报。
+function checkMissingIds() {
+  const used = ['sCredits', 'sCheckin', 'sSchedule', 'subMeta', 'btnBalanceAll',
+                'btnPk', 'pkDetail', 'expBody', 'btnExport'];
+  const miss = used.filter(id => !document.getElementById(id));
+  if (miss.length) console.warn('[panel] 以下 id 被代码引用但 HTML 里不存在：' + miss.join(', '));
+  return miss;
+}
+
+async function loadOverview(quiet) {''', "R30 新增 checkMissingIds 自检")
+
+
+# ── R31 用量页费用列改「余额 / 总量」（用户要求统一口径）
+# 用户原话：「左边入口点进"用量"，然后显示出来的那个里面也是，费用那里也还是跟原来一样，没有听我的。」
+# 统计卡已经是「余额 / 总量」，用量页的费用列还是单个金额 —— 口径不统一。
+# 但用量表的每行是「账号维度」和「时段维度」：
+#   · 账号行：可以算余额（40 − 已花）
+#   · 时段行：没有「额度」概念，只能显示该时段花了多少
+# 所以只改账号维度那张表的费用列，时段表保持单值（那是「这一小时花了多少」，没有余额可言）。
+sub("internal/panel/app.js", '''    '<td class="num">' + fmtYuanCell(a.credits_yuan) + '</td>' +''',
+    '''    '<td class="num">' + usCostCell(a) + '</td>' +''', "R31a 用量账号表费用列改 usCostCell")
+
+sub("internal/panel/app.js", '''function usDimHead(dim) {''',
+    '''// usCostCell 用量页「费用≈」列（账号维度）：显示「余额 / 总量」，
+// 与统计卡、账号池页保持同一口径（用户要求：左边余额、右边总量、中间斜杠）。
+// 时段维度不走这里 —— 那个是「这一小时花了多少」，没有余额概念。
+function usCostCell(a) {
+  const spent = (a && a.credits_yuan != null) ? Number(a.credits_yuan) : null;
+  const quota = (a && a.quota_yuan) ? Number(a.quota_yuan) : 0;
+  if (spent == null) {
+    return '<span style="color:var(--ink-3)" title="没有可计价的调用">—</span>';
+  }
+  if (quota > 0) {
+    const remain = Math.max(0, quota - spent);
+    return fmtYuan(remain) + '<span class="tot">/' + fmtYuan(quota) + '</span>';
+  }
+  return fmtYuan(spent);
+}
+
+function usDimHead(dim) {''', "R31b 新增 usCostCell")
+
+
+# ── R32 用量页费用列从 overview 取 quota（不改上游 usage.Agg 结构体）
+#
+# /panel/api/usage 的 by_account 没有 quota_yuan，只有 credits_yuan。
+# 不改 usage.Agg（上游结构体，加字段会污染台账 schema），
+# 改成前端在 loadUsage 时并发拉一次 overview，建 uid → quota_yuan 映射。
+sub("internal/panel/app.js", '''function usCostCell(a) {
+  const spent = (a && a.credits_yuan != null) ? Number(a.credits_yuan) : null;
+  const quota = (a && a.quota_yuan) ? Number(a.quota_yuan) : 0;''',
+    '''// usQuotaByUID 由 loadUsage 从 overview 建好（usage 接口没有 quota_yuan）。
+// 不改上游 usage.Agg 结构体：加字段会污染台账 schema，老归档读回来会不同形。
+let usQuotaByUID = {};
+
+function usCostCell(a) {
+  const spent = (a && a.credits_yuan != null) ? Number(a.credits_yuan) : null;
+  const uid = a && a.key;
+  const quota = (uid && usQuotaByUID[uid]) ? Number(usQuotaByUID[uid]) : 0;''',
+    "R32a usCostCell 从 usQuotaByUID 取分母")
+
+
+
+# ── R32b loadUsage 并发拉 overview 建 quota 映射（修锚点）
+sub("internal/panel/app.js", '''    const d = await api('usage?hours=' + encodeURIComponent(usHours));''',
+    '''    // 并发拉 overview：usage 接口没有 quota_yuan，但「余额 / 总量」需要分母。
+    // 不改上游 usage.Agg 结构体（加字段会污染台账 schema）。
+    const [d, ov] = await Promise.all([
+      api('usage?hours=' + encodeURIComponent(usHours)),
+      api('overview').catch(() => null),
+    ]);
+    if (ov && ov.accounts) {
+      usQuotaByUID = {};
+      ov.accounts.forEach(a => { if (a.quota_yuan) usQuotaByUID[a.uid] = a.quota_yuan; });
+    }''', "R32b loadUsage 并发拉 overview 建 quota 映射")
+
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
