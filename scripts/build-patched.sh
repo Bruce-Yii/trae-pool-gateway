@@ -379,6 +379,13 @@ verify_only() {
 
   apply_patches "$TMP" || die "补丁应用失败"
 
+  # 补丁是文本插入，缩进/空行不一定符合 gofmt。编译前统一格式化，
+  # 避免「补丁能命中但代码风格被上游 lint 拒」这种半吊子状态。
+  if command -v gofmt >/dev/null 2>&1; then
+    gofmt -w "$TMP/internal/usage/usage.go" "$TMP/internal/usage/pricing.go" \
+      "$TMP/internal/panel/panel.go" 2>/dev/null || true
+  fi
+
   say "语法校验"
   if command -v node >/dev/null 2>&1; then
     node --check "$TMP/internal/panel/app.js" || die "app.js 语法错误"
