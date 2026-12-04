@@ -719,6 +719,60 @@ sub("internal/panel/app.js", '''    renderRequestMetrics(metrics, recent);''',
     "E13h 调用点传入 costs")
 
 
+
+# S5：模型页加「已花」列（用户明确要求）。
+# 数据来自 /panel/api/usage 的 by_model[].credits_yuan —— 和「用量」页同一个数据源。
+# 实现方式：loadModels 并行拉 usage，按模型 id join 到 mdAll 上（前端 join，
+# 不动后端数据结构：models 和 usage 是两个独立接口，硬合并会让两边耦合）。
+sub("internal/panel/index.html", '''<th class="num" title="输入 / 输出 / 缓存命中 单价（元/百万 token），官方刊例价。未收录显示 —">单价（元/M）</th>''',
+    '''<th class="num" title="输入 / 输出 / 缓存命中 单价（元/百万 token），官方刊例价。未收录显示 —">单价（元/M）</th><th class="num" title="该模型累计花费（元，已含 5 折），来自用量台账。— = 没有可计价调用">已花</th>''',
+    "S5a 模型表加已花列表头")
+
+sub("internal/panel/app.js", '''    '<td class="num">' + priceCell(m) + '</td>' +''',
+    '''    '<td class="num">' + priceCell(m) + '</td>' +
+    '<td class="num">' + costCell(m.__cost) + '</td>' +''', "S5b 模型行加已花单元格")
+
+sub("internal/panel/app.js", '''function renderModels() {''',
+    '''// costCell 模型页「已花」列：该模型累计花费（元）。
+// null = 没有可计价调用（不是花了 0），显示 —。0 才是真的花了 0 元。
+function costCell(v) {
+  if (v == null || !Number.isFinite(Number(v))) {
+    return '<span style="color:var(--ink-3)" title="该模型还没有可计价的调用">—</span>';
+  }
+  const n = Number(v);
+  if (n === 0) return '<span style="color:var(--ink-3)">¥0</span>';
+  return fmtYuan(n);
+}
+
+function renderModels() {''', "S5c 新增 costCell")
+
+# loadModels 并行拉 usage，按模型 join。
+sub("internal/panel/app.js", '''    const d = await api('models');
+    mdAll = d.data || [];''',
+    '''    // 并行拉 usage：models 只给能力/单价，花费在 usage 的 by_model 里。
+    // usage 失败不该让模型页整页空白 —— 拿不到就把「已花」列全显示 —。
+    const [d, u] = await Promise.all([
+      api('models'),
+      api('usage').catch(() => null),
+    ]);
+    mdAll = d.data || [];
+    // 按模型归一化 join。两侧命名不同形：
+    //   usage.by_model[].key  = "DeepSeek-V4.1-Flash-1017"（无 cn: 前缀，且是剥掉 -max 的基名）
+    //   models.data[].id      = "cn:DeepSeek-V4.1-Flash-1017-max"（有前缀、带 -max）
+    // 直接 join 交集为 0（实测：16 个 usage key vs 48 个 model id，交集 0）。
+    // 归一化规则：去 cn:/intl: 前缀 + 去 -max 后缀 + 小写。
+    if (u && u.by_model) {
+      const norm = s => String(s || '')
+        .toLowerCase()
+        .replace(/^(cn|intl):/, '')
+        .replace(/-max$/, '');
+      const costByKey = {};
+      u.by_model.forEach(r => {
+        if (r && r.key && r.credits_yuan != null) costByKey[norm(r.key)] = r.credits_yuan;
+      });
+      mdAll.forEach(m => { m.__cost = costByKey[norm(m.id)]; });
+    }''', "S5d loadModels 并行拉 usage 并 join")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
