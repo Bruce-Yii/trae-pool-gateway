@@ -26,18 +26,23 @@
   ],
   "guardSha256": "c745bfd130fdd15b88a0482ba18ead53944eeac57e5807d05dec08e525c62415",
   "policySha256": "08ad52dd1bc7b961ff55cd1686d849c60c3691b10bfee7a7bc388d219bce16f0",
-  "generatedAt": "2026-12-05T08:48:44Z",
+  "generatedAt": "2026-12-05T09:22:56Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
-    "builtSha256": "38f2b24e7ec4e6110558db9ece76e60244bd90f29d49f3db10ae4f69b589cfd4",
+    "builtSha256": "309a6a05da6dffbdf2232d15a13d4bb342eed76f985876d67be7296fc6787d03",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "761972a4778359a5d7210a31ee2398f8f71de22b698eb6828d654152509e693a",
+    "patchScriptSha256": "12b6d3c82c24d6287f41082adb682c5c4282101e9d27ee3f380cf988f9e647b6",
     "patches": [
       "internal/server/handler.go: R43a handler.go 引入 os（积分降级开关）",
       "internal/server/handler.go: R42a 额度用完自动切积分通道",
       "internal/server/handler.go: code=4001",
       "internal/server/handler.go: R42c 流式首帧额度错误切积分通道",
+      "internal/scheduler/scheduler.go: R44a2 scheduler 引入 usage 包",
+      "internal/scheduler/scheduler.go: R44a Scheduler 增加 Usage/SeatQuota 配置",
+      "internal/scheduler/scheduler.go: R44b 余额刷新后自动禁用额度用完的号",
+      "cmd/server/main.go: R44c main.go 传 Usage/SeatQuota 给调度器",
+      "internal/panel/panel.go: R44d 面板刷新余额也触发自动禁用",
       "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
       "internal/upstream/client.go: R42d ChatStreamAt 支持指定 agent 主机",
       "internal/usage/usage.go: token 累加包进 if ok 分支",
@@ -183,6 +188,6 @@
     "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
     "billingDocRef": "docs/12-billing.md",
     "ledgerRef": "docs/WORK-LEDGER.md",
-    "builtFromPatchScriptSha256": "761972a4778359a5d7210a31ee2398f8f71de22b698eb6828d654152509e693a"
+    "builtFromPatchScriptSha256": "12b6d3c82c24d6287f41082adb682c5c4282101e9d27ee3f380cf988f9e647b6"
   }
 }

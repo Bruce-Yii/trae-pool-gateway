@@ -295,6 +295,194 @@ sub("internal/server/handler.go", '''		// 首包门（照 agent2api forward.rs �
 			}
 		}''', "R42c 流式首帧额度错误切积分通道")
 
+# ── R44 席位额度用完自动禁用（用户 2026-12-05：「这个东西本来就是网关该有的功能」）
+#
+# ## 为什么必须做在网关里
+#
+# 之前是我手动跑 curl 禁用额度用完的号。要人记得跑 = 迟早忘，忘一次就是
+# 「请求打到额度用完的号上 → 4220 → 503」。
+#
+# ## 判据
+#
+#   `usage.Snapshot(...).ByAccount[uid].Life.Yuan` —— 该号**全历史**经过网关的花费（元）。
+#   `>= SEAT_QUOTA_YUAN (40)` 即禁用。
+#
+# 为什么用 Life 而不是窗口口径：额度是按周期累计消耗的，跟着 72 小时窗口滑动的数字
+# 会被读成「这个号只花了这么多」（panel.go 已有同样的注释）。
+#
+# ## 曾经想加「上游真的拒过 4220」作为第二个条件，实测否决
+#
+# 理由是台账只统计经过本网关的流量，IDE 直连花掉的额度看不到，
+# 怕 `Yuan >= 40` 时 TRAE 那边其实还有超额会话额度。
+#
+# 但 2026-12-05 实测这个条件是**有害的**：面板「启用」按钮会清空 pool 的 reason，
+# 于是「启用 → 余额刷新 → 期望被禁用」这个最典型的场景**恰好判不出来**
+# （实测 11126 启用后刷新余额，没有被禁用）。
+#
+# 而 `Yuan >= 40` 本身已经是强信号：官方账单实测 8 个到线的号，TRAE 侧确实全部 4220。
+# 宁可漏一个「IDE 直连把额度用得比台账多」的边角情况，也不能让最常见的场景失效。
+#
+# 禁用是**可逆**的：面板「启用」随时恢复。误禁的代价是一次手动点击，
+# 漏禁的代价是请求打到废号上白等一轮。
+sub("internal/scheduler/scheduler.go", '''	"traework2api/internal/auth"
+	"traework2api/internal/pool"
+	"traework2api/internal/upstream"
+)''', '''	"traework2api/internal/auth"
+	"traework2api/internal/pool"
+	"traework2api/internal/upstream"
+	"traework2api/internal/usage"
+)''', "R44a2 scheduler 引入 usage 包")
+
+sub("internal/scheduler/scheduler.go", '''	// BalanceRefreshInterval > 0 时按它周期刷余额（0 = 不启动）。
+	BalanceRefreshInterval time.Duration
+}''', '''	// BalanceRefreshInterval > 0 时按它周期刷余额（0 = 不启动）。
+	BalanceRefreshInterval time.Duration
+
+	// R44：席位额度用完自动禁用。
+	Usage     *usage.Recorder // 台账；nil = 不做自动禁用
+	SeatQuota float64         // 席位基础会话额度（元/席/月），0 = 不做自动禁用
+	Nicks     func() map[string]string
+}''', "R44a Scheduler 增加 Usage/SeatQuota 配置")
+
+sub("internal/scheduler/scheduler.go", '''func (s *Scheduler) RunBalanceRefresh() int {
+	failed := 0
+	for _, st := range s.cfg.Pool.List() {
+		if st.Disabled {
+			continue
+		}
+		a := s.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			continue
+		}
+		if _, err := s.entUsageOf(st.UID, a); err != nil {
+			failed++
+			continue
+		}
+	}
+	if failed > 0 {
+		log.Printf("balance refresh: %d 个账号查询失败", failed)
+	}
+	return failed
+}''', '''func (s *Scheduler) RunBalanceRefresh() int {
+	failed := 0
+	for _, st := range s.cfg.Pool.List() {
+		if st.Disabled {
+			continue
+		}
+		a := s.cfg.Pool.AuthByUID(st.UID)
+		if a == nil {
+			continue
+		}
+		if _, err := s.entUsageOf(st.UID, a); err != nil {
+			failed++
+			continue
+		}
+	}
+	if failed > 0 {
+		log.Printf("balance refresh: %d 个账号查询失败", failed)
+	}
+	// R44：余额刷完顺手检查额度，够了就禁用。
+	s.DisableExhausted()
+	return failed
+}
+
+// DisableExhausted 把「席位额度用完」的号自动禁用。返回本次禁用的 uid。
+//
+// 判据：台账全历史花费 >= 席位额度 × 0.98（留 2% 容差）。
+//
+// **为什么要容差**：台账金额与官方账单有 0.01%~2.5% 的固定偏差（token 归属差异 +
+// 8 个坏桶，见 docs/12-billing.md）。实测 11126 台账 ¥39.93，官方 ¥40.23 ——
+// TRAE 那边额度确实用完了（回 4220），但台账差 ¥0.07 没到 40。
+// 用严格 `>= 40` 会漏掉所有「差一点到线但上游已经拒」的号，等于功能失效。
+func (s *Scheduler) DisableExhausted() []string {
+	if s.cfg.Usage == nil || s.cfg.SeatQuota <= 0 {
+		return nil
+	}
+	// 2% 容差：覆盖台账与官方账单的固定偏差（实测最大 2.53%）。
+	threshold := s.cfg.SeatQuota * 0.98
+	var nicks map[string]string
+	if s.cfg.Nicks != nil {
+		nicks = s.cfg.Nicks()
+	}
+	snaps := s.cfg.Usage.Snapshot(0, nicks).ByAccount
+	var out []string
+	for _, st := range s.cfg.Pool.List() {
+		if st.Disabled {
+			continue
+		}
+		var spent float64
+		for _, a := range snaps {
+			if a.Key == st.UID && a.Life != nil {
+				spent = a.Life.Yuan
+				break
+			}
+		}
+		if spent < threshold {
+			continue
+		}
+		s.cfg.Pool.Disable(st.UID, fmt.Sprintf("R44 席位额度用完（台账 ¥%.2f >= ¥%.2f，容差 2%%）", spent, threshold))
+		log.Printf("R44 自动禁用 uid=%s：台账 ¥%.2f >= 阈值 ¥%.2f（额度 ¥%.0f，容差 2%%）", st.UID, spent, threshold, s.cfg.SeatQuota)
+		out = append(out, st.UID)
+	}
+	return out
+}''', "R44b 余额刷新后自动禁用额度用完的号")
+
+sub("cmd/server/main.go", '''	sch := scheduler.New(scheduler.Config{
+		Pool:                   p,
+		Upstream:               up,
+		CheckinHours:           cfg.Schedule.CheckinHours,
+		KeepaliveHours:         cfg.Schedule.KeepaliveHours,
+		CheckinEnabled:         cfg.Schedule.CheckinEnabled,
+		KeepaliveEnabled:       cfg.Schedule.KeepaliveEnabled,
+		BalanceRefreshInterval: cfg.BalanceRefreshInt,
+	})''', '''	sch := scheduler.New(scheduler.Config{
+		Pool:                   p,
+		Upstream:               up,
+		CheckinHours:           cfg.Schedule.CheckinHours,
+		KeepaliveHours:         cfg.Schedule.KeepaliveHours,
+		CheckinEnabled:         cfg.Schedule.CheckinEnabled,
+		KeepaliveEnabled:       cfg.Schedule.KeepaliveEnabled,
+		BalanceRefreshInterval: cfg.BalanceRefreshInt,
+		// R44：席位额度用完自动禁用（挂在余额刷新后面，不用新起 ticker）。
+		Usage:     rec,
+		SeatQuota: 40, // 官方套餐表「TRAE 内置模型额度 团队版 40 元/席/月」
+		// Pool 没有 Nicknames 方法，用闭包现拼（与 panel.nicks() 同一口径）。
+		Nicks: func() map[string]string {
+			m := map[string]string{}
+			for _, st := range p.List() {
+				if st.Nickname != "" {
+					m[st.UID] = st.Nickname
+				}
+			}
+			return m
+		},
+	})''', "R44c main.go 传 Usage/SeatQuota 给调度器")
+
+sub("internal/panel/panel.go", '''func (p *Panel) balanceAll(w http.ResponseWriter, r *http.Request) {
+	failed := 0
+	for _, st := range p.cfg.Pool.List() {
+		if err := p.refreshBalance(st.UID); err != nil {
+			failed++
+			log.Printf("panel: balance uid=%s failed", st.UID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "failed": failed, "accounts": p.cfg.Pool.List()})
+}''', '''func (p *Panel) balanceAll(w http.ResponseWriter, r *http.Request) {
+	failed := 0
+	for _, st := range p.cfg.Pool.List() {
+		if err := p.refreshBalance(st.UID); err != nil {
+			failed++
+			log.Printf("panel: balance uid=%s failed", st.UID)
+		}
+	}
+	// R44：面板「刷新余额」按钮也触发一次额度检查 —— 否则运维点了刷新却看不到
+	// 额度用完的号被禁用，会以为功能没生效。Scheduler 为 nil 时跳过。
+	if p.cfg.Scheduler != nil {
+		p.cfg.Scheduler.DisableExhausted()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "failed": failed, "accounts": p.cfg.Pool.List()})
+}''', "R44d 面板刷新余额也触发自动禁用")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
