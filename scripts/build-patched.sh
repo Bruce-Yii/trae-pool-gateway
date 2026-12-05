@@ -687,6 +687,50 @@ sub("internal/usage/pricing.go", '''	if strings.HasSuffix(key, "-max") {
 		}
 	}''', "modelKey 剥 -max 时同时查两张表")
 
+# ── R40 EstimateYuan 区分「cache 未知」与「cache=0」
+#
+# 2026-12-05 查清：台账 237 个桶缺 `ch` 键（12-02 首次跑通那天，`agent_host`
+# 还没钉扎企业网关，请求走消费端，网关侧拿不到 cache 字段）。
+# 旧实现把「没报」当成「0% 命中」，于是未命中 = PT - 0 = PT，全按输入单价算。
+# 而缓存单价是未命中单价的 1/50（DeepSeek 2.00 vs 0.04）—— **金额放大 50 倍**。
+#
+# 实测虚高 ¥15.39（11126 修正后 ¥40.45 vs 官方 ¥40.23，差 0.5%）。
+#
+# 上游 internal/usage/usage.go:151 注释明写：
+#   HasCacheHit=false 表示这次上游没报，不能当成 0% 命中
+# 上游用 CHN（样本数）区分两者，补丁把这个区分丢了。
+#
+# 修法：加 cacheKnown 参数，false 时返回 (0, false) —— 宁可不显示，不拿错单价凑数。
+# 与 scripts/cost_report.py 的 cost_of(cache_known=...) 是同一份语义。
+sub("internal/usage/pricing.go", '''func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {''',
+    '''func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {
+	return EstimateYuanKnown(model, prompt, completion, cached, true)
+}
+
+// EstimateYuanKnown 与 EstimateYuan 同公式，多一个 cacheKnown 开关。
+//
+// cacheKnown=false 表示**上游没报缓存字段**（台账桶没有 ch 键 / CHN=0）。
+// 这时**必须返回 false**，不能按 cached=0 算 —— 那会把缓存命中全当未命中，
+// 而缓存单价是未命中单价的 1/50，金额会放大几十倍。
+//
+// 依据：上游 internal/usage/usage.go:151「HasCacheHit=false 表示这次上游没报，
+// 不能当成 0% 命中」。实测 2026-12-02 那批缺 ch 的桶虚高 ¥15.39。
+func EstimateYuanKnown(model string, prompt, completion, cached int64, cacheKnown bool) (float64, bool) {
+	if !cacheKnown {
+		return 0, false
+	}''', "R40a EstimateYuan 加 cacheKnown")
+
+# 聚合入口传 CHN>0 作为 cacheKnown。
+# b.CH 是累计命中 token，b.CHN 是「报了缓存字段的样本数」——
+# CHN==0 就是「一次都没报」，与「报了 0」是两件事。
+sub("internal/usage/usage.go", '''	if y, ok := EstimateYuan(b.Model, b.PT, b.CT, b.CH); ok {
+		g.Yuan += y
+	}''', '''	// R40：CHN==0 表示上游一次都没报缓存字段，此时不能按 CH=0 算（金额会放大 50 倍）。
+	// 见 pricing.go EstimateYuanKnown 的注释与 docs/12-billing.md 已知边界 6。
+	if y, ok := EstimateYuanKnown(b.Model, b.PT, b.CT, b.CH, b.CHN > 0); ok {
+		g.Yuan += y
+	}''', "R40b 聚合传 CHN>0 作 cacheKnown")
+
 # E13：日志表「积分」列 149 条全空（reqCreditCell 读的是上游积分字段，恒 0）。
 # 改成「费用」列，值由后端按该条 token 现算。
 sub("internal/panel/index.html", '''              <th class="num">耗时</th><th class="num">Token</th><th>工具</th><th class="num">积分</th><th>请求 ID</th>''',
@@ -2117,8 +2161,15 @@ verify_only() {
   [ -d "$SRC" ] || die "找不到源码目录：$SRC"
   say "验证模式：在 $SRC 的临时副本上试打补丁（不改原目录、不需要 Go）"
   local TMP
-  TMP="$(mktemp -d)"
-  trap 'rm -rf "$TMP"' RETURN
+  # KEEP_PATCHED=<目录> 时把打好的补丁产物留在固定目录，供人工检查（不编译、不重启）。
+  # 只用于验证「补丁到底改成了什么」，正常流程不要设。
+  if [ -n "${KEEP_PATCHED:-}" ]; then
+    TMP="$KEEP_PATCHED"
+    rm -rf "$TMP"; mkdir -p "$TMP"
+  else
+    TMP="$(mktemp -d)"
+    trap 'rm -rf "$TMP"' RETURN
+  fi
   cp -a "$SRC/." "$TMP/" 2>/dev/null || cp -r "$SRC/." "$TMP/"
   rm -rf "$TMP/.git"
 
