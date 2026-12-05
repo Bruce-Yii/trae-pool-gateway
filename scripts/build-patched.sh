@@ -483,6 +483,151 @@ sub("internal/panel/panel.go", '''func (p *Panel) balanceAll(w http.ResponseWrit
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "failed": failed, "accounts": p.cfg.Pool.List()})
 }''', "R44d 面板刷新余额也触发自动禁用")
 
+# ── R45 让 4220（席位额度用完）被正确识别 + 立即禁用
+#
+# ## 根因（2026-12-05 实测）
+#
+# 官方文档 `trae-enterprise_ai-chat-related-error-codes.md:149`：
+#   4220 | 席位内自带的 Token 额度已用完，且企业未开通按量计费。
+#
+# 但 `soloSpecificKind` 的分类表**没有 4220**：
+#
+#   case 1005 / 4001 / 4011 / 4026 / 4008 / 401 / 429 / 404 → 各有归属
+#   4220 → 落到 `return ErrNone, false`（认不出）
+#        → `Kind()` 的 default 分支 → **ErrServer（上游故障）**
+#        → `noteFailure` 调 `Pool.NoteError` → 熔断（冷却 4h）
+#
+# **后果是一个死循环**：号额度用完 → 4220 → 误判上游故障 → 熔断 4h →
+# 冷却完又进池 → 又被选中 → 又 4220 → 又熔断……号一直「在池子里转」，
+# 白白消耗轮转次数，还让面板显示成「冷却中」而不是「额度用完」。
+#
+# 这就是用户之前看到的「明明废了的号还在池子里」的根因。
+#
+# ## 修法
+#
+# 1. `ErrKind` 加 `ErrQuotaExhausted`（放在末尾，不改已有常量的值 ——
+#    它们是 iota，改顺序会让持久化的数值语义错位）
+# 2. `soloSpecificKind` 认 4220 → `ErrQuotaExhausted`
+# 3. `noteFailure` 遇到它 → **立即 `Pool.Disable`**（不是冷却）
+#
+# 为什么直接禁用而不是冷却：额度用完在这个月内不会自愈（要等官方重置周期，
+# 而我们看不到那个时间），冷却只是把它放回池子再撞一次墙。
+#
+# 禁用可逆：面板「启用」随时恢复；每月额度重置后人工启用。
+sub("internal/upstream/client.go", '''	ErrServer                     // 5xx
+	ErrClient                     // 其他 4xx
+)''', '''	ErrServer                     // 5xx
+	ErrClient                     // 其他 4xx
+	// ErrQuotaExhausted R45：4220「席位内自带的 Token 额度已用完，且企业未开通按量计费」。
+	//
+	// **必须放在末尾**：上面是 iota，改顺序会让已持久化的数值语义错位。
+	//
+	// 加它之前 4220 落到 Kind() 的 default → ErrServer（上游故障）→ 熔断 4h，
+	// 冷却完又进池又撞 4220，形成死循环（用户看到「废号还在池子里转」）。
+	ErrQuotaExhausted
+)''', "R45a ErrKind 增加 ErrQuotaExhausted")
+
+sub("internal/upstream/client.go", '''	case ErrClient:
+		return "client"
+	default:
+		return "none"
+	}''', '''	case ErrClient:
+		return "client"
+	case ErrQuotaExhausted:
+		return "quota_exhausted"
+	default:
+		return "none"
+	}''', "R45d ErrKind.String 补 quota_exhausted（否则日志打成 none，看不出分类对不对）")
+
+sub("internal/upstream/solosse.go", '''	case code == 4011:
+		return ErrNone, true''', '''	case code == 4011:
+		return ErrNone, true
+	// R45：4220 = 席位额度用完（官方错误码表）。放这里而不是让 Kind() 兜底，
+	// 因为兜底会归成 ErrServer（上游故障）→ 熔断 → 冷却完又撞 4220 的死循环。
+	//
+	// 判据只认结构化码 4220，不扫文案：「额度」「quota」这类词在别的错误里也出现
+	// （4008 就是可自愈的限流，不是额度耗尽），按文案判会把限流误判成额度用完。
+	case code == 4220:
+		return ErrQuotaExhausted, true''', "R45b soloSpecificKind 识别 4220")
+
+sub("internal/server/handler.go", '''	case upstream.ErrServer:
+		h.cfg.Pool.NoteError(uid)
+	default:
+		h.cfg.Pool.NoteDegrade(uid)
+	}
+}''', '''	case upstream.ErrServer:
+		h.cfg.Pool.NoteError(uid)
+	case upstream.ErrQuotaExhausted:
+		// R45：额度用完立即禁用，不冷却。额度在这个月内不会自愈（重置周期我们看不到），
+		// 冷却只是把它放回池子再撞一次 4220。禁用可逆：面板「启用」随时恢复。
+		h.cfg.Pool.Disable(uid, "R45 席位额度用完（上游 4220）")
+		log.Printf("R45 额度用完立即禁用 uid=%s model=%s（上游 4220）", uid, model)
+	default:
+		h.cfg.Pool.NoteDegrade(uid)
+	}
+}''', "R45c 额度用完立即禁用")
+
+# R45 回归测试：写进源码树，编译时一起跑（`go test ./...`），防止以后有人
+# 改分类表时把 4220 又漏回 default 分支。
+write(os.path.join(SRC, "internal/upstream/r45_quota_test.go"), '''package upstream
+
+import "testing"
+
+// R45 回归：4220 必须归成 ErrQuotaExhausted。
+//
+// 加它之前 4220 落到 Kind() 的 default → ErrServer（上游故障）→ 熔断 4h →
+// 冷却完又进池又撞 4220，号一直在池子里转（用户 2026-12-05 看到的现象）。
+func TestR45QuotaExhausted(t *testing.T) {
+	cases := []struct {
+		code int64
+		msg  string
+		want ErrKind
+	}{
+		{4220, "席位内自带的 Token 额度已用完", ErrQuotaExhausted},
+		{4220, "", ErrQuotaExhausted},
+		// 对照：这些不能被误判成额度用完
+		{4008, "quota exceeded", ErrSoftRate}, // 可自愈的限流，不是额度耗尽
+		{4011, "", ErrNone},                   // 通道级限流
+		{1005, "plan", ErrPlanLimit},          // 权益不足（模型级，不是号没额度）
+		{4001, "param is invalid", ErrNone},   // 参数问题
+		{4026, "context length", ErrNone},     // 调用方上下文超长
+	}
+	for _, c := range cases {
+		got := (&SOLOStreamError{Code: c.code, Msg: c.msg}).Kind()
+		if got != c.want {
+			t.Errorf("code=%d msg=%q: got %v(%d), want %v(%d)", c.code, c.msg, got, got, c.want, c.want)
+		}
+	}
+}
+
+// R45：HTTP 级 Classify 也必须认 4220（两条路径共用 soloSpecificKind）。
+func TestR45ClassifyHTTP(t *testing.T) {
+	body := `{"code":4220,"message":"额度用完"}`
+	if got := Classify(400, body); got != ErrQuotaExhausted {
+		t.Errorf("Classify(400, 4220) = %v, want ErrQuotaExhausted", got)
+	}
+	// 传输层信号优先：500 不能被 body 里的业务码抢走
+	if got := Classify(500, body); got != ErrServer {
+		t.Errorf("Classify(500, 4220) = %v, want ErrServer", got)
+	}
+}
+
+// R45：String() 必须能打出 quota_exhausted，否则日志里看不出分类对不对
+// （实测：缺这个分支时 %v 打成 "none"，而值其实是 7）。
+func TestR45String(t *testing.T) {
+	if s := ErrQuotaExhausted.String(); s != "quota_exhausted" {
+		t.Errorf("ErrQuotaExhausted.String() = %q, want quota_exhausted", s)
+	}
+	// ErrQuotaExhausted 不能与任何既有枚举同值（iota 顺序错了会撞）
+	existing := []ErrKind{ErrNone, ErrPlanLimit, ErrSoftRate, ErrSessionDead, ErrNotFound, ErrServer, ErrClient}
+	for _, e := range existing {
+		if e == ErrQuotaExhausted {
+			t.Errorf("ErrQuotaExhausted 与 %v 同值（iota 顺序被改了？）", e)
+		}
+	}
+}
+''')
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
@@ -541,6 +686,12 @@ sub("internal/usage/usage.go", '''	if d.HasPromptTokens {
 		// 上游没给 total：用 pt+ct 兜底，保证总量口径连续。
 		b.TT += d.PromptTokens + d.CompletionTokens
 	}''', '''	// token 只统计成功请求。官方计费口径不含失败请求。
+	//
+	// **上游的 TestSnapshotWindowAndTotals 会因此 FAIL，这是预期的**：
+	// 它断言 token 汇总 = 31/11/42（含失败请求），我们改成 11/6/17（只算成功的）。
+	// 那个断言测的正是这条补丁要改的东西 —— 不是回归，是口径变更。
+	// 别为了「让测试变绿」把它改回去：那会把失败请求的 token 重新混进台账，
+	// 金额偏高（实测 11125 号 +24.6%）。
 	if ok {
 		if d.HasPromptTokens {
 			b.PT += d.PromptTokens
