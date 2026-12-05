@@ -26,22 +26,30 @@
 
 12. **隐私模式必须开启**：所有企业号入池时 `PrivacyMode` 必须为 `true`。`batch-login.js` 登录后校验，关着直接拒绝入池（除非显式 `--allow-privacy-off`）；`pool-guard.sh` 会检查 auths 里的记录。
 
-13. **服务端改动的验收必须在 Windows 侧做**：WSL 里 `curl 127.0.0.1:7865` 返回 200 不算通过。
+13. **服务端改动的验收必须在 Windows 侧做**：WSL 里 `curl 127.0.0.1:7864` 返回 200 不算通过。
 
 ```powershell
-foreach ($p in @(7864,7865)) {
-  (Invoke-WebRequest "http://127.0.0.1:$p/healthz" -TimeoutSec 8 -UseBasicParsing).StatusCode
-}
+(Invoke-WebRequest "http://127.0.0.1:7864/healthz" -TimeoutSec 8 -UseBasicParsing).StatusCode
 ```
 
-**7866 已于 2026-12-04 废弃**（面板代理逻辑编进 `app/tw2api`，面板现在就在 `7864/panel/`）；
-`7865` 是 `scripts/port-alias.py` 的裸 socket 转发（`7865 → 7864`），不是独立服务端。
+**7866 已于 2026-12-04 废弃**（面板代理逻辑编进 `app/tw2api`，面板现在就在 `7864/panel/`）。
 
-两个监听都要显式设队列深度 >= 256：`app/tw2api` 侧走 `request_queue_size`，
-`port-alias.py` 侧是 `srv.listen(256)`。**不要依赖默认值**——Python 默认 backlog 只有 5，
+**7865 已于 2026-12-05 彻底关闭**（用户原话「这是好多次了，这个问题出现无数次」）：
+
+- 它只是 `scripts/port-alias.py` 的纯 TCP 中继，链路多一层
+  `Windows → wslrelay → port-alias(7865) → 网关(7864)`
+- **wslrelay 在网关或中继重启后会把 7865 卡死** —— 症状「WSL 内 200、Windows 侧全超时」，
+  Windows `netstat` 能看到 7865 上堆 `CLOSE_WAIT`。2026-12-05 一天断了三次
+- 7864 在 Windows 侧实测稳定（10/10、平均 859ms），不需要中继
+- `.env` 里 `TW2API_ALIAS_PORT=0` 固化；临时恢复用 `TW2API_ALIAS_PORT=7865 bash scripts/start-all.sh`
+- **客户端 Base URL 一律用 `http://127.0.0.1:7864/v1`**
+
+**验收只看 7864**（7865 已关，不再是验收对象）。两个监听都要显式设队列深度 >= 256：
+`app/tw2api` 侧走 `request_queue_size`。**不要依赖默认值**——Python 默认 backlog 只有 5，
 DSH 的 SSE 长连接几条就能把队列占满。
 
-- 症状「WSL 内 200、Windows 侧全超时、任意模型都一样」→ 查 backlog 和 wslrelay。
+- 症状「WSL 内 200、Windows 侧全超时、任意模型都一样」→ 先看 `netstat` 有没有 `CLOSE_WAIT`，
+  有就是 wslrelay 卡死；**不要试图修 wslrelay**，改用 7864 直连（2026-12-05 起的默认）。
 - 不要 `Stop-Process wslrelay`（杀掉不会自愈）。重建只能 `wsl --shutdown`，代价是 WSL 里所有进程死掉，之后必须重跑 `start-all.sh`。
 
 14. **不在生产实例上跑攻击/压测探针**：审计、DoS 验证、并发测试一律打沙箱（`tests/scenarios.sh` 用 7899）。要在生产上验证，先说「会中断服务 N 秒」并等确认。

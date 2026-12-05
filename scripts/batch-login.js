@@ -93,7 +93,15 @@ async function loginOne(email, password, headless) {
     setTimeout(() => { if (waiters.delete(trace)) reject(new Error("回调超时 90s")); }, 90000);
   });
 
-  const browser = await chromium.launch({ channel: "chrome", headless });
+  // 浏览器来源：默认用系统装的 Chrome（channel:"chrome"）。
+  // WSL 里通常没有 /opt/google/chrome/chrome，但 playwright 自带 chromium ——
+  // 用 BATCH_LOGIN_CHROMIUM=1 切到自带那份（2026-12-05 实测：headless 模式下可用）。
+  // 不改默认值：Windows 侧有真 Chrome 时它更接近用户实际登录环境。
+  const browser = await chromium.launch(
+    process.env.BATCH_LOGIN_CHROMIUM === "1"
+      ? { headless: true } // 不给 channel = 用 playwright 缓存里的 chromium
+      : { channel: "chrome", headless }
+  );
   try {
     const ctx = await browser.newContext(); // 每号独立上下文，避免 cookie 串号
     const page = await ctx.newPage();

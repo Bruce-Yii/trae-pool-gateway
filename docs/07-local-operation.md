@@ -2,22 +2,35 @@
 
 ## 端点
 
-**两个端口都能用：7865（兼容入口）、7864（规范入口）。**
+**只有一个端口：7864。7865 已于 2026-12-05 关闭，不要再配。**
 
 | 用途 | 地址 |
 |---|---|
-| **客户端接入** | `http://localhost:7865/v1`（=7864，兼容中继） |
-| **面板** | `http://localhost:7864/panel/` |
+| **客户端接入** | `http://127.0.0.1:7864/v1` |
+| **面板** | `http://127.0.0.1:7864/panel/` |
 | 成本看板（可选） | `python3 scripts/cost_report.py --serve` → `http://127.0.0.1:7866/cost` |
 
 API Key 在 `config/config.json` 的 `api_key`。面板本机免登录（源码级补丁注入）。
 
-> **2026-12-04 变更**：7865（`session_id` 注入壳）与 7866（面板代理）的**逻辑**已编进 `app/tw2api`：
-> - `session_id` 在 `internal/upstream/payload.go` 的 `PrepareBody` 里补
-> - 面板免登录在 `internal/panel/index.go` 的 `appScript` 里注入（只给回环请求）
+> **2026-12-05：7865 彻底关闭（用户原话「这是好多次了，这个问题出现无数次」）**
 >
-> **但 7865 作为端口保留**：`scripts/port-alias.py` 纯 TCP 中继到 7864。
-> 既有客户端（DSH 等）配的都是 7865，删端口等于全体断线 —— 2026-12-05 就这么断过一次。
+> **为什么关**：7865 只是 `scripts/port-alias.py` 的纯 TCP 中继，链路是
+> `Windows 客户端 → wslrelay → port-alias(7865) → 网关(7864)`。
+> **wslrelay 在网关或中继重启后会把 7865 的转发卡死** —— 症状是
+> 「WSL 内 200、Windows 侧全超时」，Windows 侧 netstat 能看到 7865 上堆着 CLOSE_WAIT。
+> 2026-12-05 一天内断了三次，每次都要手动重建。
+>
+> **为什么不修 wslrelay**：它是 WSL 自带的端口转发，没有配置入口；
+> AGENTS.md 第 13 条写明「重建只能 `wsl --shutdown`」，代价是 WSL 里所有进程死掉。
+>
+> **怎么根治**：去掉这一层。7864 在 Windows 侧实测稳定（10/10 请求 200，平均 859ms，
+> 最大 1066ms），根本不需要中继。
+>
+> **`.env` 里 `TW2API_ALIAS_PORT=0` 固化这个决定**。要临时恢复：
+> `TW2API_ALIAS_PORT=7865 bash scripts/start-all.sh`。
+>
+> **所有客户端 Base URL 必须改成 `http://127.0.0.1:7864/v1`**（DSH 的
+> `profiles/desktop/cordis.patch.yml` 已改）。
 
 ## 启动 / 停止
 
