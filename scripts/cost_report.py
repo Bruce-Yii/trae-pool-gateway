@@ -362,7 +362,7 @@ def price_key(model):
 
 
 # ── 计费（唯一实现）──────────────────────────────────────────────────
-def cost_of(model, prompt, completion, cache):
+def cost_of(model, prompt, completion, cache, cache_known=True):
     """按官方公式算钱（元，已含活动 5 折）。
 
     公式：(输入 − 缓存命中) × 输入单价 + 输出 × 输出单价 + 缓存命中 × 缓存单价
@@ -372,10 +372,19 @@ def cost_of(model, prompt, completion, cache):
     这与「乘 0.5」在数学上近似但不相等——后者每行会舍掉半个 token 的尾数，
     406 行累计偏小 0.00202 元。官方是四舍五入，见模块 docstring 的实测。
 
+    cache_known=False 表示**上游没报缓存字段**（台账桶里没有 ch 键）。
+    这时不能按 cache=0 算 —— 那会把缓存命中全当未命中，而缓存单价是未命中的
+    1/50（DeepSeek 2.00 vs 0.04），金额会放大几十倍。
+    上游 internal/usage/usage.go:151 注释明写「HasCacheHit=false 表示这次上游没报，
+    不能当成 0% 命中」。本函数返回 None，调用方必须显式处理（不许静默当 0）。
+
     模型未收录 → 返回 None（调用方必须显式处理，不许静默当 0）。
     """
     p = price_of(model, prompt)
     if p is None:
+        return None
+    if not cache_known:
+        # 缓存未知：宁可不给数字，也不拿错单价凑数。
         return None
     # 缓存不会超过输入；负数按 0 处理（上游脏数据不许算出负数）
     cache = max(0, min(cache or 0, prompt or 0))
