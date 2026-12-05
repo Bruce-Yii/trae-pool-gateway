@@ -138,6 +138,51 @@ PRICE = {
     "DeepSeek-V4-Pro-Official": (9, 27, 0.3),
     "DeepSeek-V4-Pro": (9, 27, 0.3),
 }
+# ── 分档定价（官方按「输入上下文长度」分段收价）─────────────────────
+#
+# 官方价表里有两个模型是分档的（docs/upstream/trae-docs/native/billing-items-2026-12-05.md）：
+#   Doubao-Seed-Code：0-32k → 1.2/8/无缓存；32k-128k → 1.4/12/无缓存；128k-256k → 2.8/16/无缓存
+#   MiniMax-M3：      0-512k → 2.1/8.4/0.42；512k-1M → 4.2/16.8/0.84
+#
+# 为什么必须单独一张表：PRICE 是一对一的「模型 → 单价」，装不下「同一模型多个价」。
+# 只取第一档会让长上下文请求**少算最多 2.3 倍**（Doubao-Seed-Code 最贵档 2.8 vs 最便宜 1.2）。
+#
+# 结构：模型名 → [(输入上限 token, (输入价, 输出价, 缓存价)), ...]，上限升序。
+# 查价时用「本次请求的 prompt token」比上限，落哪档用哪档。
+#
+# 2026-12-05 实测：这两个模型当前都没有长上下文调用（Doubao-Seed-Code 零调用，
+# MiniMax-M3 最大单次输入 840 token），所以**当前没有算错钱** —— 这是修潜在 bug，
+# 不是修已发生的错账。
+PRICE_TIERS = {
+    "Doubao-Seed-Code": [
+        (32768,  (1.2, 8, 0)),
+        (131072, (1.4, 12, 0)),
+        (262144, (2.8, 16, 0)),
+    ],
+    "MiniMax-M3": [
+        (524288,  (2.1, 8.4, 0.42)),
+        (1048576, (4.2, 16.8, 0.84)),
+    ],
+}
+
+
+def _tier_price(key, prompt):
+    """按输入 token 数取分档价；key 不在分档表里返回 None（走平铺 PRICE）。
+
+    prompt 为 None（不知道输入长度）时返回第一档 —— 这是保守估计：
+    宁可少算也不编一个中间值，而 panel 展示单价时本来就只能显示一档。
+    """
+    tiers = PRICE_TIERS.get(key)
+    if not tiers:
+        return None
+    if prompt is None:
+        return tiers[0][1]
+    for upper, price in tiers:
+        if prompt <= upper:
+            return price
+    return tiers[-1][1]
+
+
 
 # ── 请求模型名 → TRAE 官方账单名 ───────────────────────────────────────
 #
@@ -202,8 +247,11 @@ def bill_model_of(model):
     return hit[0] if hit else None
 
 
-def price_of(model):
+def price_of(model, prompt=None):
     """模型名归一化后查官方单价，找不到返回 None。
+
+    参数 prompt（可选）：本次请求的输入 token 数。分档计价的模型（Doubao-Seed-Code /
+    MiniMax-M3）按它选档；不传则取第一档。**只影响分档模型，平铺价表不受影响。**
 
     归一化顺序（顺序很重要，见下方注释）：
       0. 先在 BILL_MODEL_MAP 里换成 TRAE 账单名（错路由的模型按账单名收价）
@@ -226,26 +274,32 @@ def price_of(model):
     #    不会出现「价表改了、映射没改」的静默分叉。
     billed = bill_model_of(model)
     if billed:
+        t = _tier_price(billed, prompt)
+        if t is not None:
+            return t
         b = PRICE.get(billed)
         if b is not None:
             return b
 
     name = norm_model(model)
 
-    # 2) 精确匹配
+    # 2) 精确匹配（分档模型先查档）
     if name in PRICE:
-        return PRICE[name]
+        t = _tier_price(name, prompt)
+        return t if t is not None else PRICE[name]
     low = name.lower()
     for k, v in PRICE.items():
         if k.lower() == low:
-            return v
+            t = _tier_price(k, prompt)
+            return t if t is not None else v
 
     # 3) 剥 -max（仅当基名在表内）
     if low.endswith("-max"):
         base = low[: -len("-max")]
         for k, v in PRICE.items():
             if k.lower() == base:
-                return v
+                t = _tier_price(k, prompt)
+                return t if t is not None else v
 
     # 4) 前缀匹配（最长优先）—— 只对「已知版本后缀」放行，且只允许**叠加一层**。
     #
@@ -265,10 +319,12 @@ def price_of(model):
             continue
         rest = low[len(kl):]
         if rest == "":
-            return v
+            t = _tier_price(k, prompt)
+            return t if t is not None else v
         # 只允许叠加一层已知后缀
         if rest in KNOWN_SUFFIXES:
-            return v
+            t = _tier_price(k, prompt)
+            return t if t is not None else v
     return None
 
 
@@ -304,7 +360,7 @@ def cost_of(model, prompt, completion, cache):
 
     模型未收录 → 返回 None（调用方必须显式处理，不许静默当 0）。
     """
-    p = price_of(model)
+    p = price_of(model, prompt)
     if p is None:
         return None
     # 缓存不会超过输入；负数按 0 处理（上游脏数据不许算出负数）
@@ -321,7 +377,7 @@ def cost_of(model, prompt, completion, cache):
 
 def cost_of_raw(model, prompt, completion, cache):
     """折前原价（不打折），用于「原价 vs 折后」对比展示。"""
-    p = price_of(model)
+    p = price_of(model, prompt)
     if p is None:
         return None
     cache = max(0, min(cache or 0, prompt or 0))

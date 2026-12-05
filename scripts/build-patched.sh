@@ -1993,6 +1993,79 @@ sub("internal/usage/pricing.go", '''	"minimax-m3.1-flash": {1, 4, 0.1},''',
 	"minimax-m4":         {5, 20, 0.3},
 	"minimax-m3.1-flash": {1, 4, 0.1},''', "R36a pricing.go 补 MiniMax-M4 价")
 
+# ── R37 分档定价（Go 侧）：Doubao-Seed-Code 3 档 / MiniMax-M3 2 档
+#
+# 官方价表按「输入上下文长度」分段收价，我们原来只取了第一档，
+# 注释里自己写着「>32k 会被低估，属已知边界」。
+#
+# 现在补上：priceTiersCNY 按输入上限升序，查价时用本次 prompt token 比上限。
+# 与 scripts/cost_report.py 的 PRICE_TIERS 是**同一份事实**，改一处必须两处一起改
+# （build-patched --verify 有一致性断言）。
+
+sub("internal/usage/pricing.go", '''// billModelAliasCNY 请求模型名 → TRAE 官方账单名。''',
+    '''// priceTiersCNY 分档定价：官方按「输入上下文长度」分段收价。
+//
+// 官方价表里只有两个模型分档（docs/upstream/trae-docs/native/billing-items-2026-12-05.md）：
+//
+//	Doubao-Seed-Code  0-32k 1.2/8/无缓存   32k-128k 1.4/12/无缓存   128k-256k 2.8/16/无缓存
+//	MiniMax-M3        0-512k 2.1/8.4/0.42  512k-1M 4.2/16.8/0.84
+//
+// 为什么单独一张表：officialPricesCNY 是「模型 → 一个价」，装不下「同模型多个价」。
+// 只取第一档会让长上下文请求少算最多 2.33 倍（Doubao-Seed-Code 2.8 vs 1.2）。
+//
+// 结构：模型 → [[输入上限, 输入价, 输出价, 缓存价], ...]，上限升序。
+// 与 scripts/cost_report.py 的 PRICE_TIERS 是同一份事实，改一处必须两处一起改。
+//
+// 2026-12-05 实测：这两个模型当前都没有长上下文调用（Doubao-Seed-Code 零调用，
+// MiniMax-M3 最大单次输入 840 token），所以这是修潜在 bug，不是修已发生的错账。
+var priceTiersCNY = map[string][][4]float64{
+	"doubao-seed-code": {
+		{32768, 1.2, 8, 0},
+		{131072, 1.4, 12, 0},
+		{262144, 2.8, 16, 0},
+	},
+	"minimax-m3": {
+		{524288, 2.1, 8.4, 0.42},
+		{1048576, 4.2, 16.8, 0.84},
+	},
+}
+
+// priceCNYFor 按输入 token 数取单价（分档优先，其次平铺表）。
+//
+// prompt 传 0/负数（不知道输入长度）时取第一档 —— 保守估计：
+// 宁可少算也不编中间值，而面板展示单价时本来就只能显示一档。
+func priceCNYFor(key string, prompt int64) ([3]float64, bool) {
+	if tiers, ok := priceTiersCNY[key]; ok && len(tiers) > 0 {
+		if prompt <= 0 {
+			t := tiers[0]
+			return [3]float64{t[1], t[2], t[3]}, true
+		}
+		for _, t := range tiers {
+			if float64(prompt) <= t[0] {
+				return [3]float64{t[1], t[2], t[3]}, true
+			}
+		}
+		last := tiers[len(tiers)-1]
+		return [3]float64{last[1], last[2], last[3]}, true
+	}
+	entry, ok := officialPricesCNY[key]
+	return entry, ok
+}
+
+// billModelAliasCNY 请求模型名 → TRAE 官方账单名。''', "R37a Go 分档定价表")
+
+sub("internal/usage/pricing.go", '''	key := billModelKey(model)
+	entry, ok := officialPricesCNY[key]
+	if !ok || prompt < 0 {
+		return 0, false
+	}''',
+    '''	key := billModelKey(model)
+	// R37 分档模型按本次输入长度选档（Doubao-Seed-Code / MiniMax-M3）。
+	entry, ok := priceCNYFor(key, prompt)
+	if !ok || prompt < 0 {
+		return 0, false
+	}''', "R37b EstimateYuan 走分档查价")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
@@ -2113,6 +2186,25 @@ appjs = io.open(os.path.join(tmp, "internal/panel/app.js"), encoding="utf-8").re
 if not re.search(r"'glm-5\.4'\s*:\s*'Doubao-Seed-Evolving'", appjs):
     sys.exit("[x] app.js 缺 BILL_MODEL_ALIAS 的 glm-5.4 映射")
 print("  ✓ 三处映射表齐全（pricing.go / cost_report.py / app.js）")
+# R37 分档定价表一致性：Go 的 priceTiersCNY ↔ Python 的 PRICE_TIERS 必须一致。
+# 用「每个档位元组都要在两边都出现」的朴素检查，不写嵌套正则
+# （之前那版用多层引号拼正则，在 heredoc 里被吃了三次引号，改坏两次）。
+_tier_tuples = [
+    "1.2,8,0", "1.4,12,0", "2.8,16,0",        # Doubao-Seed-Code 三档
+    "2.1,8.4,0.42", "4.2,16.8,0.84",          # MiniMax-M3 两档
+]
+if "var priceTiersCNY" not in go:
+    sys.exit("[x] pricing.go 缺 priceTiersCNY —— R37a 补丁没生效")
+if "PRICE_TIERS" not in py:
+    sys.exit("[x] cost_report.py 缺 PRICE_TIERS —— 分档表没加")
+_go_flat = go.replace(" ", "").replace("\t", "")
+_py_flat = py.replace(" ", "")
+for _t in _tier_tuples:
+    if _t not in _go_flat:
+        sys.exit("[x] pricing.go 的分档表缺 %s" % _t)
+    if _t not in _py_flat:
+        sys.exit("[x] cost_report.py 的分档表缺 %s" % _t)
+print("  ✓ 分档定价表两处一致（5 个档位齐全）")
 PYEOF
 
   say "验证完成。源码目录 $SRC 未被修改。"
