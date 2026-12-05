@@ -14,6 +14,33 @@
 
 ---
 
+## 需要重启网关才能做（下次重编时一并修）
+
+### [ ] 1. `app.js` 的 `credCell()` 还有积分显示兜底分支
+
+**现状**：`internal/panel/app.js` L261-262 有一条 fallback：
+
+```js
+if (a.credits_yuan != null) { ...按元显示... }   // L253，20/20 号走这条
+return '<div class="n">' + (a.credits || 0) +
+  (a.credits_total ? '<span class="tot">/' + a.credits_total + '</span>' : '') + '</div>';
+```
+
+**当前不可达**：2026-12-05 实测 20/20 号都有 `credits_yuan`、全是 cn 区，
+所以面板上没有积分显示。
+
+**为什么仍要修**：违反 AGENTS.md 第 16 条（禁止在面板显示或计算积分）。
+而且它是「以后会显示」的代码 —— 一旦有新号缺 `credits_yuan`（刚入池、还没产生调用）
+就会显示假积分，违反第 18 条「永不显示纯 uid」的同类要求。
+
+**代价**：改 `scripts/build-patched.sh` → 触发重编 → **重启网关（会中断服务）**。
+所以不在用户正在用网关时做。
+
+**建议做法**：兜底分支改成显示 `—`（跟 `expCell` 的 0 值处理一致），
+并在注释里写明「积分不参与扣费，禁止显示」。
+
+---
+
 ## 外部依赖 · 做不了
 
 ### [ ] 1. OpenAPI 凭据（需要企业管理员权限）
@@ -57,6 +84,11 @@
 
 ### 2026-12-05
 
+- [x] **R39 时间片切价彻底撤除**（`cost_report.py` 42 行残留 —— 上一轮 commit 说「已撤干净」是错的，
+      只撤了 Go 侧；Python 侧 `SCOPE_BILL_MAP`/`bill_of_at`/三处 `at` 参数原封不动且在生效）
+- [x] **`model_suspects` 假告警清除**（`policy.jq` 改 `status=fixed` + `pool-guard` 按 status 分流，全绿）
+- [x] **`binaryStale` 不重编归零**（撤 5 行悬空注释，脚本哈希精确回到 `ca4021e3…`）
+- [x] **drvfs 假权限告警**（`chmod` 在 WSL 挂载盘上无效，`pool-guard` 加文件系统类型判据）
 - [x] `glm-5.4` / `minimax-m4` / `step-5` 错路由修复（R35，根因：`FetchModels` 漏拉 4 个 function 面）
 - [x] `MiniMax-M4` 官方价补上 `5/20/0.3`（R36）
 - [x] 分档定价（`Doubao-Seed-Code` 3 档 / `MiniMax-M3` 2 档）（R37）

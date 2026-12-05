@@ -160,17 +160,35 @@ setv(["api_key"]; $api_key)
 | setreal(["logging", "request_archive_dir"]; "")
 
 # 可疑模型清单（读它的全是本仓脚本，见 setx 的注释）
+#
+# 语义：**需要持续监控的模型** —— 不是「坏模型黑名单」。
+# 一个模型进这份清单有两个原因之一：
+#   ① 曾被证实错路由（现已修复，留着防 TRAE 再改路由）
+#   ② 自报身份不稳定（模型自我认知训练不足，非路由问题）
+# 所以「在清单里」不等于「不能用」，`pool-guard` 的 warn 语义是
+# 「这东西还能被调到，调用它要自己知道」。
+#
+# 这两个模型在 2026-12-05 的实际状态（依据见 docs/PROBLEMS-2026-12-05.md 三之五 / 三之八）：
+#   glm-5.4     R35 修好路由（根因是 FetchModels 漏拉 4 个 function 面），
+#               官方账单记 GLM-5.4、金额按 8/28/2 与账单逐位吻合 → **已修复**
+#   minimax-m4  同上，官方账单记 MiniMax-M4 → **已修复**
+#   两者都保留在清单里，是因为 TRAE 随时可能再改路由，
+#   而 `healthcheck.sh --models` 靠这份清单决定自检目标。
 | setx(["model_suspects"]; {
     "glm-5.4": {
-      "actual": "Doubao-Seed-Evolving",
-      "reason": "TRAE 服务端把 glm-5.4__max 路由到豆包（2026-12-05 实测：问「你是什么模型」3/3 次答「豆包」，对照组 glm-5.3 答「GLM」）。账单侧同样按 Doubao-Seed-Evolving 记名、按 6/30/1.2 计费。IDE 直连那条路未测（需要真机登录 IDE，本仓做不到）。",
+      "status": "fixed",
+      "actual": "GLM-5.4",
+      "reason": "曾被 TRAE 路由到 Doubao-Seed-Evolving（2026-12-05 之前）。根因在我们自己的 FetchModels 只拉 solo_work_lite / solo_coder 两个面，这三个模型只在另外四个面（chat_v3 / builder_v3 / solo_agent / solo_agent_remote）→ 被误判 PickOnly → 删 config_name → TRAE 回落豆包。R35 补拉四个面后修复，官方账单记 GLM-5.4、金额按 8/28/2 逐位吻合。修复前那 788 次调用已在数据层改名为 Doubao-Seed-Evolving。",
       "detected_at": "2026-12-05",
-      "confirmed_by": "模型自称 + 官方账单记名（26 号账号 197 条 Doubao 记录对应网关 196 条 glm-5.4-max，token 逐条相等）"
+      "fixed_at": "2026-12-05",
+      "confirmed_by": "官方账单记名 GLM-5.4 + 金额 43×8+426×28=¥0.012272 与账单 ¥0.0123 吻合（11139 号，2026-12-05 08:05~08:06）"
     },
     "minimax-m4": {
-      "actual": "Doubao-Seed-Evolving",
-      "reason": "**已由用户在官方账号中心亲眼确认**（2026-12-05 06:35）：把调用精确固定到 11142 号后打 3 次 cn:minimax-m4，账号中心里这 3 条记在 Doubao-Seed-Evolving 名下。另：2026-12-04T04 小时 136 次请求失败 135 次、成功 1 次（不是「全失败」，同小时 DeepSeek 成功率 99%，故非整池故障）；2026-12-05 复测 3/3 次 200 但自称「豆包」。失败那 135 次的错误码已不可考（日志 12-04 08:20 才开始记录）。",
+      "status": "fixed",
+      "actual": "MiniMax-M4",
+      "reason": "同 glm-5.4 的根因（R35 修好）。2026-12-04T04 那小时 136 次请求失败 135 次、成功 1 次（不是「全失败」）；修复后官方账单记 MiniMax-M4。模型自报身份仍不稳定（自称过 M3-Pro / Gemini 4 Carbon / M4-Pro），但那批「错报」横跨多个正常模型，属自我认知训练不足，不是路由错 —— 唯一可靠证据是账单记名。",
       "detected_at": "2026-12-05",
-      "confirmed_by": "官方账号中心账单记名（11142 号，2026-12-05 06:35:25~06:35:32，3 次调用全部记为 Doubao-Seed-Evolving）"
+      "fixed_at": "2026-12-05",
+      "confirmed_by": "官方账单记名 MiniMax-M4（11139 号 2026-12-05 07:51~07:56，6 条 token 逐条相等）"
     }
   })

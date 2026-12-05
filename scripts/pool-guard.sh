@@ -140,11 +140,36 @@ if [ -d auths ] && [ "$(find auths -maxdepth 1 -name "*.json" | wc -l)" -gt 0 ];
 fi
 
 # 7. 权限
-if [ -d auths ]; then
+#
+# drvfs（WSL 挂载的 Windows 盘）上 POSIX 权限位是**合成的假象**：`chmod 700` 之后
+# `stat -c %a` 仍报 777，因为真实权限由 Windows ACL 决定，drvfs 只是把它映射成一个
+# 固定值。所以这里必须先判文件系统类型，否则在 Windows 盘部署时会永远 warn，
+# 而那条 warn 什么都修不了 —— 一个永远修不掉的告警等于没有告警。
+#
+# 判据：`stat -f -c %T` 报 drvfs / 9p 就是挂载的 Windows 盘（Linux 原生是 ext4/xfs）。
+# 这类部署的真实权限看 Windows ACL（`icacls`），不在本脚本能力范围内。
+fs_type() {
+  if stat -f -c '%T' "$1" >/dev/null 2>&1; then stat -f -c '%T' "$1"
+  elif stat -f "$1" >/dev/null 2>&1; then stat -f "$1" | head -1
+  else echo unknown; fi
+}
+is_windows_mount() {
+  case "$(fs_type "$1")" in
+    # drvfs 是 WSL1 的挂载类型；WSL2 走 9p 协议，`stat -f -c %T` 报 v9fs、`df -T` 报 9p。
+    # 实测本机 D:\ 挂载：stat -f -c %T → v9fs，df -T → 9p，findmnt → 9p。
+    drvfs|v9fs|9p|msdosfs|ntfs|ntfs3|cifs) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if [ -d auths ] && is_windows_mount auths; then
+  ok "auths/ 在 Windows 挂载盘上，POSIX 权限位不适用（真实权限看 Windows ACL）"
+elif [ -d auths ]; then
   p="$(perm auths 2>/dev/null || echo '')"
   [ "$p" = "700" ] && ok "auths/ 权限 700" || warn "auths/ 权限是 ${p:-未知}，建议 700"
 fi
-if [ -f config/config.json ]; then
+if [ -f config/config.json ] && is_windows_mount config/config.json; then
+  ok "config.json 在 Windows 挂载盘上，POSIX 权限位不适用（真实权限看 Windows ACL）"
+elif [ -f config/config.json ]; then
   p="$(perm config/config.json 2>/dev/null || echo '')"
   [ "$p" = "600" ] && ok "config.json 权限 600" || warn "config.json 权限是 ${p:-未知}，建议 600（里面有 api_key）"
 fi
@@ -161,13 +186,14 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   fi
 fi
 
-# 9. 可疑模型：已知不可靠，但网关拦不住 → warn（不是 bad）
+# 9. 可疑模型清单：区分「已修复（留监控）」与「仍不可靠」→ warn / ok
 #
-# 为什么是 warn 而不是 bad：**这条策略在网关侧无法执行**。
-#   glm-5.4 的错路由发生在 TRAE 服务端（config_name 四种组合、四个 function 面全试过，
-#   全答豆包），改网关参数绕不过去。判 bad 等于让 pool-guard 永远红着 ——
-#   一个永远红的守卫和没有守卫一样：真出别的问题时没人再看得见。
-#   warn 的正确语义是「这东西还能被调到，调用它要自己知道」。
+# 语义：这份清单是**持续监控目标**，不是黑名单。`status` 字段决定怎么报：
+#   status=fixed  → ok（已修复，留在清单里只为防 TRAE 再改路由）
+#   status 缺失 / 其他 → warn「已知不可靠，仍可被调用」
+#
+# 为什么修好的也留在清单里：`healthcheck.sh --models` 靠它决定自检目标，
+# 清空就等于放弃对这两个模型的监控 —— 而 TRAE 随时可能再改路由。
 #
 # 关于「models 白名单」：**本项目没有这个字段**。
 #   app/tw2api 的 Config 结构体（work/upstream-src/cmd/server/config.go）里没有 models /
@@ -187,16 +213,25 @@ else
     actual="$(jq -r --arg m "$m" '.model_suspects[$m].actual // "" | tostring' config/config.json)"
     reason="$(jq -r --arg m "$m" '.model_suspects[$m].reason // "" | tostring' config/config.json)"
     det="$(jq -r --arg m "$m" '.model_suspects[$m].detected_at // "" | tostring' config/config.json)"
+    status="$(jq -r --arg m "$m" '.model_suspects[$m].status // "" | tostring' config/config.json)"
     # reason 空 = 只有结论没有依据。本项目的规矩是结论必须带依据（AGENTS.md「文档口径」）。
     if [ -z "$reason" ]; then
       bad "可疑模型 $m 没有 reason —— 结论必须带依据，否则别人没法复核"
       continue
     fi
-    warn "$m 已知不可靠，仍可被调用（detected_at=${det:-未记}，actual=${actual:-未记}）：$reason"
+    if [ "$status" = "fixed" ]; then
+      ok "$m 已修复，留监控（actual=${actual:-未记}，fixed_at=$(jq -r --arg m "$m" '.model_suspects[$m].fixed_at // "未记"' config/config.json)）"
+    else
+      warn "$m 已知不可靠，仍可被调用（detected_at=${det:-未记}，actual=${actual:-未记}）：$reason"
+    fi
   done
 fi
 
 # 9b. 上游模型目录快照对照（有快照才查；没有就明说没查，不假装查过）
+#
+# 「客户端还能选到它」这件事的严重度取决于 status：
+#   status=fixed → 这是**期望状态**（修好了当然要能用），报 ok
+#   否则         → 才是真问题：已知不可靠却仍可选，报 warn
 if [ "$suspects" != "__MISSING__" ] && [ -f work/model-catalog.json ]; then
   for m in $(printf '%s' "$suspects" | tr ',' ' '); do
     # 目录里的 id 形如 cn:glm-5.4 / cn:glm-5.4-max，剥地区前缀后按基名或 -max 变体匹配
@@ -206,7 +241,12 @@ if [ "$suspects" != "__MISSING__" ] && [ -f work/model-catalog.json ]; then
        | select(. == $m or . == ($m + "-max"))]
       | join(", ")' work/model-catalog.json 2>/dev/null)"
     if [ -n "$hit" ]; then
-      warn "模型目录快照里仍有 $m（$hit）—— 客户端还能选到它"
+      st="$(jq -r --arg m "$m" '.model_suspects[$m].status // "" | tostring' config/config.json)"
+      if [ "$st" = "fixed" ]; then
+        ok "模型目录里有 $m（$hit）—— 已修复，客户端可正常选用"
+      else
+        warn "模型目录快照里仍有 $m（$hit）—— 已知不可靠却仍可选"
+      fi
     fi
   done
 fi

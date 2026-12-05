@@ -163,37 +163,22 @@ PRICE_TIERS = {
 }
 
 
-# ── 分时段账单名覆盖（与 Go 的 scopePriceOverride 同一份事实，改一处必须两处一起改）──
+# ── 分时段账单名覆盖：已撤除（2026-12-05）──────────────────────────────
 #
-# 场景：**同一个台账模型名，历史上被路由到不同模型。**
-# 2026-12-05T07:28（R35 修复）之前，TRAE 把 glm-5.4 路由到 Doubao-Seed-Evolving，
-# 账单按豆包价记；修复后才是真 GLM、按官方 8/28/2 记。
+# 这里曾经有 SCOPE_BILL_MAP / bill_of_at()：按时间片把 glm-5.4 在
+# 2026-12-05T07:28 之前判成豆包价、之后判成 GLM 价。**已整段撤掉。**
 #
-# 台账的 model 字段记的是「我们请求的名字」，所以修复前那 807 次调用都在 glm-5.4 名下，
-# 但它们当时按豆包价收。一律按 GLM 价算会让这部分虚高 ¥106.85；
-# 一律按豆包价算又会让修复后的真 GLM 调用算错。**必须按时间片分。**
+# 为什么撤（两条独立理由）：
+#   ① 它是「在消费层打补丁掩盖数据错误」。台账的 model 字段记的是请求名，
+#      修复前那 788 次调用实际跑豆包却叫 glm-5.4 —— 那是命名错误，
+#      已经在数据层改名成 Doubao-Seed-Evolving（scripts/migrate-ledger-names.py）。
+#      数据改对了，时间片补丁就该撤，否则每改一次路由就要加一条时间规则。
+#   ② 它**按小时粒度比分钟级分界**，切不准：h:2026-12-05T07 这个小时里
+#      同时有修复前 4 条（07:05~07:17）和修复后 8 条（07:28 起），
+#      字符串比较 "2026-12-05T07" < "2026-12-05T07:28" 成立，
+#      于是修复后的 8 条被错判成豆包价。
 #
-# 结构：模型 → [(该时间之前用的账单名, 分界时间 ISO)，...]
-SCOPE_BILL_MAP = {
-    "glm-5.4": [("Doubao-Seed-Evolving", "2026-12-05T07:28")],
-}
-
-
-def bill_of_at(model, at):
-    """按时间片解析账单名：先查分时段覆盖，再回落 BILL_MODEL_MAP。
-
-    at 形如 "2026-12-05T03"（可带 "h:" / "d:" 前缀，会去掉）。
-    at 为 None → 按当前映射（= 修复后的行为）。
-    """
-    key = norm_model(model)
-    if at:
-        t = str(at)
-        if ":" in t:
-            t = t.split(":", 1)[1]
-        for billed, before in SCOPE_BILL_MAP.get(key, []):
-            if t < before:
-                return billed
-    return bill_model_of(model)
+# 历史记录保留在 docs/PROBLEMS-2026-12-05.md 三之九与 docs/WORK-LEDGER.md。
 
 
 def _tier_price(key, prompt):
@@ -276,15 +261,11 @@ def bill_model_of(model):
     return hit[0] if hit else None
 
 
-def price_of(model, prompt=None, at=None):
+def price_of(model, prompt=None):
     """模型名归一化后查官方单价，找不到返回 None。
 
     参数 prompt（可选）：本次请求的输入 token 数。分档计价的模型（Doubao-Seed-Code /
     MiniMax-M3）按它选档；不传则取第一档。**只影响分档模型，平铺价表不受影响。**
-
-    参数 at（可选）：这批 token 发生在哪个时间片（如 "2026-12-05T03"）。
-    分时段覆盖表 SCOPE_BILL_MAP 用它判断「历史上是否被路由到别的模型」——
-    glm-5.4 在 2026-12-05T07:28 之前按豆包价、之后按官方 GLM 价。
 
     归一化顺序（顺序很重要，见下方注释）：
       0. 先在 BILL_MODEL_MAP 里换成 TRAE 账单名（错路由的模型按账单名收价）
@@ -305,7 +286,7 @@ def price_of(model, prompt=None, at=None):
     # 0) 错路由的模型按 TRAE 账单名查价（glm-5.4 → Doubao-Seed-Evolving）。
     #    两条路现在得出同一个数（6/30/1.2），但走账单名能保证「改了账单价就自动跟着变」，
     #    不会出现「价表改了、映射没改」的静默分叉。
-    billed = bill_of_at(model, at)
+    billed = bill_model_of(model)
     if billed:
         t = _tier_price(billed, prompt)
         if t is not None:
@@ -368,7 +349,7 @@ def price_key(model):
     原因：glm-5.4 改成豆包价后与 Doubao-Seed-Evolving 同价（6/30/1.2），按值反查会
     命中字典里排在前面的豆包条目 —— 虽然这次答案恰好对，但那只是巧合，不是逻辑。
     """
-    billed = bill_of_at(model, "")
+    billed = bill_model_of(model)
     if billed:
         return billed
     p = price_of(model)
@@ -381,7 +362,7 @@ def price_key(model):
 
 
 # ── 计费（唯一实现）──────────────────────────────────────────────────
-def cost_of(model, prompt, completion, cache, at=None):
+def cost_of(model, prompt, completion, cache):
     """按官方公式算钱（元，已含活动 5 折）。
 
     公式：(输入 − 缓存命中) × 输入单价 + 输出 × 输出单价 + 缓存命中 × 缓存单价
@@ -393,7 +374,7 @@ def cost_of(model, prompt, completion, cache, at=None):
 
     模型未收录 → 返回 None（调用方必须显式处理，不许静默当 0）。
     """
-    p = price_of(model, prompt, at)
+    p = price_of(model, prompt)
     if p is None:
         return None
     # 缓存不会超过输入；负数按 0 处理（上游脏数据不许算出负数）
@@ -408,9 +389,9 @@ def cost_of(model, prompt, completion, cache, at=None):
     return (miss_h * p_in + comp_h * p_out + cache_h * p_cache) / 1_000_000
 
 
-def cost_of_raw(model, prompt, completion, cache, at=None):
+def cost_of_raw(model, prompt, completion, cache):
     """折前原价（不打折），用于「原价 vs 折后」对比展示。"""
-    p = price_of(model, prompt, at)
+    p = price_of(model, prompt)
     if p is None:
         return None
     cache = max(0, min(cache or 0, prompt or 0))
@@ -439,9 +420,8 @@ def cost_by_model(usage):
         prompt = m.get("prompt_tokens", 0) or 0
         completion = m.get("completion_tokens", 0) or 0
         cache = m.get("cache_hit_tokens", 0) or 0
-        # R39：优先用**后端按桶算好的**金额。后端的每个桶带时间片，
-        # 能正确处理「同一模型名历史上被路由到不同模型」（glm-5.4 修复前后不同价）；
-        # 这里的 by_model 是**跨时间聚合**的，本地重算拿不到时间片，会算错。
+        # 优先用**后端按桶算好的**金额。by_model 是跨时间聚合的，本地重算拿不到
+        # 每桶的 model 归属与分档输入长度；而后端逐桶算完再累加，是唯一权威口径。
         backend = m.get("credits_yuan")
         if backend is not None:
             c = float(backend)
