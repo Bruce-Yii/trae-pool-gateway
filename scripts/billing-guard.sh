@@ -88,15 +88,22 @@ else
 fi
 
 # ── 2. 积分渲染守卫 ──────────────────────────────────────────────────
-hdr "2. 积分渲染守卫（AGENTS.md 第 16 条：禁止显示或计算积分）"
+hdr "2. 积分渲染守卫（AGENTS.md 第 16 条：面板不与元混显示积分）"
 if [ "$HAVE_PANEL" = "1" ]; then
   # 判据：面板代码里不许出现「把 credits / credits_total 渲染成可见文本」的写法。
+  #
+  # **2026-12-05 修正口径**：积分本身不是假信息了（它能在消费端网关当额度用，
+  # 见 AGENTS.md 第 16 条）。仍然禁止在面板渲染，是因为**它和元是两本账**——
+  # 账号卡片的「剩余额度」是元，把积分插进同一张卡片会让人读成钱。
+  # 想看积分就跑 `scripts/credits-status.sh`（只读脚本，单独语境）。
+  #
   # 允许：读取后端字段做判断（if (a.credits_yuan != null)）、注释里提到积分。
   # 禁止：直接插值到 HTML / 文案里（'<div ...>' + a.credits）。
   hits="$(printf '%s' "$PANEL_APP" | grep -nE "\+[[:space:]]*(a|r|acc|row)\.(credits|credits_total|expire_credits)\b" || true)"
   if [ -n "$hits" ]; then
-    bad "运行中的 app.js 里有渲染积分的代码："
+    bad "运行中的 app.js 里有把积分渲染成可见文本的代码（会和元混读）："
     printf '%s\n' "$hits" | sed 's/^/      /'
+    echo "      积分要单独看：bash scripts/credits-status.sh"
   else
     ok "运行中的 app.js 没有渲染积分数值的代码"
   fi
@@ -104,7 +111,7 @@ if [ "$HAVE_PANEL" = "1" ]; then
   # 判据 2：index.html 里不许有积分到期提醒表格（expBody / expNote）。
   # 2026-12-05 发现 R2 只注释了开头一行，</div> 在外面，表格照常渲染。
   if printf '%s' "$PANEL_HTML" | grep -qE 'id="(expBody|expNote)"'; then
-    bad "运行中的 index.html 里还有积分到期提醒表格（expBody/expNote）—— 积分是假信息"
+    bad "运行中的 index.html 里还有积分到期提醒表格（expBody/expNote）—— 会和元混读"
   else
     ok "运行中的 index.html 没有积分到期提醒表格"
   fi
