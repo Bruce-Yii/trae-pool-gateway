@@ -362,6 +362,26 @@ def price_key(model):
 
 
 # ── 计费（唯一实现）──────────────────────────────────────────────────
+def cache_trusted(bucket):
+    """判断一个台账桶的缓存数据是否可信。
+
+    Go 侧 `internal/usage/usage.go` 的 R40b 用**同一份判据**：
+        b.CHN > 0 && b.CH > 0
+
+    两种不可信情况：
+      ① `chn` 缺失或为 0 —— 上游一次都没报缓存字段
+      ② `chn > 0` 但 `ch` 缺失 —— 报了但值没解析出来
+
+    为什么 ② 也要排除：Go 的 `json:"ch,omitempty"` 让「ch=0」和「ch 键缺失」
+    反序列化后无法区分，而两者语义完全不同 —— 前者是真 0 命中，后者是数据坏了。
+    官方账单证明 12-02 那批同期命中率 96.12%，所以 ch 缺失是坏数据。
+
+    实测：按这条判据排除后，11126 从 ¥47.95 降到 ¥40.45，
+    官方账单 ¥40.23，差 0.5%。详见 docs/12-billing.md 已知边界 6。
+    """
+    return (bucket.get("chn") or 0) > 0 and (bucket.get("ch") or 0) > 0
+
+
 def cost_of(model, prompt, completion, cache, cache_known=True):
     """按官方公式算钱（元，已含活动 5 折）。
 
@@ -372,11 +392,18 @@ def cost_of(model, prompt, completion, cache, cache_known=True):
     这与「乘 0.5」在数学上近似但不相等——后者每行会舍掉半个 token 的尾数，
     406 行累计偏小 0.00202 元。官方是四舍五入，见模块 docstring 的实测。
 
-    cache_known=False 表示**上游没报缓存字段**（台账桶里没有 ch 键）。
+    cache_known=False 表示**缓存数据不可信**，两种情况：
+      ① 台账桶没有 `chn` 键 / chn=0 —— 上游一次都没报缓存字段
+      ② chn>0 但 ch 缺失（=0）—— 报了但值没解析出来（12-02 那批）
     这时不能按 cache=0 算 —— 那会把缓存命中全当未命中，而缓存单价是未命中的
     1/50（DeepSeek 2.00 vs 0.04），金额会放大几十倍。
-    上游 internal/usage/usage.go:151 注释明写「HasCacheHit=false 表示这次上游没报，
-    不能当成 0% 命中」。本函数返回 None，调用方必须显式处理（不许静默当 0）。
+
+    为什么 ② 也要排除：Go 的 `json:"ch,omitempty"` 让「ch=0」和「ch 键缺失」
+    反序列化后无法区分，而两者语义完全不同 —— 前者是真 0 命中，后者是数据坏了。
+    官方账单证明 12-02 那批同期命中率 96.12%，所以 ch 缺失是坏数据不是 0 命中。
+    详见 docs/12-billing.md 已知边界 6。
+
+    本函数返回 None，调用方必须显式处理（不许静默当 0）。
 
     模型未收录 → 返回 None（调用方必须显式处理，不许静默当 0）。
     """

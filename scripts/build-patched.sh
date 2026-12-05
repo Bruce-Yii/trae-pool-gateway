@@ -687,20 +687,29 @@ sub("internal/usage/pricing.go", '''	if strings.HasSuffix(key, "-max") {
 		}
 	}''', "modelKey 剥 -max 时同时查两张表")
 
-# ── R40 EstimateYuan 区分「cache 未知」与「cache=0」
+# ── R40 EstimateYuan 区分「cache 数据坏掉」与「cache=0」
 #
-# 2026-12-05 查清：台账 237 个桶缺 `ch` 键（12-02 首次跑通那天，`agent_host`
-# 还没钉扎企业网关，请求走消费端，网关侧拿不到 cache 字段）。
-# 旧实现把「没报」当成「0% 命中」，于是未命中 = PT - 0 = PT，全按输入单价算。
-# 而缓存单价是未命中单价的 1/50（DeepSeek 2.00 vs 0.04）—— **金额放大 50 倍**。
+# 2026-12-05 查清三层，台账 12-02 那批（首次跑通，`agent_host` 还没钉扎企业网关）：
 #
-# 实测虚高 ¥15.39（11126 修正后 ¥40.45 vs 官方 ¥40.23，差 0.5%）。
+#   官方账单同一时段 cache 命中 96.12%（5,374,288 / 5,591,234）
+#   台账 chn=22 但 ch 缺失（=0）
 #
-# 上游 internal/usage/usage.go:151 注释明写：
-#   HasCacheHit=false 表示这次上游没报，不能当成 0% 命中
-# 上游用 CHN（样本数）区分两者，补丁把这个区分丢了。
+# **chn>0 且 ch=0 不是「真 0 命中」，是网关解析 usage 帧时没取到 cache 值**：
+#   Add() 里 `if d.HasCacheHit { b.CH += d.CacheHitTokens; b.CHN++ }` ——
+#   CHN++ 证明帧里有缓存字段，但 CacheHitTokens 累加出 0，说明值没解析出来。
 #
-# 修法：加 cacheKnown 参数，false 时返回 (0, false) —— 宁可不显示，不拿错单价凑数。
+# Go 的 `json:"ch,omitempty"` 让「ch=0」和「ch 键缺失」在反序列化后**无法区分**，
+# 而这两者语义完全不同：前者是真 0 命中，后者是数据坏了。
+#
+# 旧实现把两者都当 0% 命中 → 未命中 = PT - 0 = PT，全按输入单价算。
+# 缓存单价是未命中单价的 1/50（DeepSeek 2.00 vs 0.04）—— **金额放大 50 倍**。
+# 实测虚高 ¥15.39（11126 官方 40.23 → 旧算法 47.95）。
+#
+# 判据（不能只看 chn>0，那会把坏数据当成真 0 命中）：
+#   chn == 0            → 上游一次都没报，无法算       → 返回 false
+#   chn > 0 且 ch == 0  → 报了但值没取到，数据坏了     → 返回 false
+#   chn > 0 且 ch > 0   → 正常                          → 算
+#
 # 与 scripts/cost_report.py 的 cost_of(cache_known=...) 是同一份语义。
 sub("internal/usage/pricing.go", '''func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {''',
     '''func EstimateYuan(model string, prompt, completion, cached int64) (float64, bool) {
@@ -709,27 +718,32 @@ sub("internal/usage/pricing.go", '''func EstimateYuan(model string, prompt, comp
 
 // EstimateYuanKnown 与 EstimateYuan 同公式，多一个 cacheKnown 开关。
 //
-// cacheKnown=false 表示**上游没报缓存字段**（台账桶没有 ch 键 / CHN=0）。
+// cacheKnown=false 表示**缓存数据不可信**（见 usage.go 聚合入口的判据）。
 // 这时**必须返回 false**，不能按 cached=0 算 —— 那会把缓存命中全当未命中，
 // 而缓存单价是未命中单价的 1/50，金额会放大几十倍。
 //
-// 依据：上游 internal/usage/usage.go:151「HasCacheHit=false 表示这次上游没报，
-// 不能当成 0% 命中」。实测 2026-12-02 那批缺 ch 的桶虚高 ¥15.39。
+// 依据：2026-12-05 实测 12-02 那批 chn>0 但 ch=0 的桶，官方同一时段命中率 96.12%，
+// 虚高 ¥15.39。详见 docs/12-billing.md 已知边界 6。
 func EstimateYuanKnown(model string, prompt, completion, cached int64, cacheKnown bool) (float64, bool) {
 	if !cacheKnown {
 		return 0, false
 	}''', "R40a EstimateYuan 加 cacheKnown")
 
-# 聚合入口传 CHN>0 作为 cacheKnown。
-# b.CH 是累计命中 token，b.CHN 是「报了缓存字段的样本数」——
-# CHN==0 就是「一次都没报」，与「报了 0」是两件事。
+# 聚合入口：chn>0 且 ch>0 才算「缓存数据可信」。
+#
+# 为什么不能只判 chn>0：12-02 那批 chn=22 但 ch=0，是网关没解析出 cache 值，
+# 不是真 0 命中（官方同一时段 96.12%）。只判 chn>0 会把坏数据当 0% 命中，
+# 金额照样放大 50 倍 —— 这是 R40 第一版的错误，已修正。
 sub("internal/usage/usage.go", '''	if y, ok := EstimateYuan(b.Model, b.PT, b.CT, b.CH); ok {
 		g.Yuan += y
-	}''', '''	// R40：CHN==0 表示上游一次都没报缓存字段，此时不能按 CH=0 算（金额会放大 50 倍）。
-	// 见 pricing.go EstimateYuanKnown 的注释与 docs/12-billing.md 已知边界 6。
-	if y, ok := EstimateYuanKnown(b.Model, b.PT, b.CT, b.CH, b.CHN > 0); ok {
+	}''', '''	// R40：缓存数据可信才计入金额。两种不可信情况：
+	//   CHN == 0            上游一次都没报缓存字段
+	//   CHN > 0 但 CH == 0  报了但值没解析出来（12-02 那批，官方同期命中率 96.12%）
+	// 两种都按 CH=0 算会让金额放大 50 倍（缓存单价是未命中的 1/50）。
+	// 见 pricing.go EstimateYuanKnown 与 docs/12-billing.md 已知边界 6。
+	if y, ok := EstimateYuanKnown(b.Model, b.PT, b.CT, b.CH, b.CHN > 0 && b.CH > 0); ok {
 		g.Yuan += y
-	}''', "R40b 聚合传 CHN>0 作 cacheKnown")
+	}''', "R40b 聚合判 chn>0 且 ch>0")
 
 # E13：日志表「积分」列 149 条全空（reqCreditCell 读的是上游积分字段，恒 0）。
 # 改成「费用」列，值由后端按该条 token 现算。
