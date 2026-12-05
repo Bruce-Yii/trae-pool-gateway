@@ -1409,3 +1409,74 @@ python3 scripts/reconcile.py --json           # 机器可读
 4. **重复劳动**：台账和 `docs/12-billing.md` 早就写着我今天"发现"的东西
    （`agent_host` 钉扎、cache 0% vs 99% 差 50 倍、账单时间范围陷阱）。
    **动手前先读文档，不是先算。**
+
+## 2026-12-05 13:09 「网关挂了」—— 我用探针脚本把号池全暂停了
+
+用户原话：
+> 「怎么网关挂了」
+
+### 我干了什么
+
+用户要求「可用和不可用，单账号调用一下就知道……但前提是，你验证清楚」。
+我写了 `scripts/probe-accounts.py`，用「**暂停其他所有号、只留目标号**」的方式固定账号。
+
+两处 bug 叠加把号池搞死：
+
+1. **`finally` 里的恢复会被单点异常打断**：第一次运行 `unpause` 撞 409（Conflict），
+   异常从 `finally` 里抛出，后面 17 个号的恢复**全被跳过** → 号池全 paused。
+2. **第二次运行把脏状态当原始状态**：`orig` 用 `reason == "paused from panel"` 判断是否暂停，
+   而那时号已经是暂停态，于是「恢复」= 保持暂停。
+   （`Paused` 字段是 `json:"paused,omitempty"`，false 时根本不输出，
+   拿 `reason` 判断是错的 —— `Unpause` 之后 `reason` 不清空。）
+
+**结果**：18 个号全 paused，网关选不到号，用户报「网关挂了」。
+我手动逐个 `unpause` 才恢复。
+
+### 根因不是 bug，是方案错
+
+**测号不应该改号池状态。** 我为了「固定测某个号」去暂停其它 19 个，
+等于拿生产号池当测试夹具 —— 一旦恢复失败就是全站故障。
+
+### 正确做法（已落地）
+
+改成**直连 TRAE 上游**：只读 `auths/*.json` 的 token，用与 `SOLOHeaders`
+同口径的 header 打一次 `llm_utils_chat`，**对网关零副作用**。
+
+```
+scripts/probe-accounts.py
+  Host     https://api5-normal.mchost.guru
+  Endpoint /api/agent/v3/llm_utils_chat
+  Auth     Authorization: Cloud-IDE-JWT <accessToken>
+  Body     必须带 function=solo_work_lite，messages[].content 必须是数组
+           （传字符串回 4001「cannot unmarshal string into ... messages.content」；
+             缺 function 回 2001「function is empty, cannot resolve model by usage」）
+  判据     event:output 里有非空 response/reasoning_content = 能调通
+           有 event:error = 调不通（上游可能 HTTP 200 但 SSE 里带业务错误码）
+```
+
+### 实测结果（2026-12-05 13:19，20 个号全部直连）
+
+**20/20 全部能调通，没有一个因为额度耗尽而失效。**
+
+包括「我们算超支」的号和「只剩几角钱」的号：
+
+```
+11129  已花 40.32  剩余 0.00  能调通（输出 210 字符）
+11133  已花 40.21  剩余 0.00  能调通（输出 231 字符）
+11138  已花 40.26  剩余 0.00  能调通（输出 207 字符）
+11126  已花 39.93  剩余 0.07  能调通（输出 206 字符）
+11128  已花 39.92  剩余 0.08  能调通（输出 222 字符）
+```
+
+### 结论：网关的「冷却」是假信号
+
+`breaker x1/x2/x3` 是**网关自己的熔断**（上游抖动触发），不是 TRAE 说的「号废了」。
+用户判断正确：**不能调用才是没额度，冷却不是判据。**
+
+### 这条要记住的
+
+**「验证」不能改变被验证对象的状态。** 测号就测号，不要暂停号池；
+测服务就测服务，不要重启生产。拿生产当夹具，恢复逻辑写错一次就是全站故障。
+
+同一类错误本项目犯过：12-04 在生产 7865 打攻击探针把服务打挂两次（AGENTS.md 第 14 条）。
+**这次是变种：没打探针，但改了生产状态。**
