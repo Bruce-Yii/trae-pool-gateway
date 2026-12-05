@@ -19,8 +19,26 @@ cd "$(dirname "$0")/.." || exit 1
 
 LOCAL_DIR="$(pwd -P)"
 PORT="${TW2API_PORT:-7864}"
-# 兼容中继端口：客户端配的是 7865，中继挂了等于全体连不上，必须一起看。
-ALIAS_PORT="${TW2API_ALIAS_PORT:-7865}"
+
+# env_get 读 .env 里的单个变量。**不要 source .env**（会把文件内容当 shell 执行）。
+# 和 start-all.sh 用同一个写法：这两个脚本必须对 ALIAS_PORT 得出同一个值，
+# 否则会出现「start-all 不启 7865、watchdog 又因为 7865 不通反复重启」的死亡循环
+# —— 2026-12-05 19:39~19:43 就这么重启了 6 次。
+env_get() {
+  [ -f .env ] || return 1
+  grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d ' '
+}
+
+# 兼容中继端口：**2026-12-05 起默认关闭**（AGENTS.md 第 13 条）。
+#
+# ⚠ 这里曾经是 `${TW2API_ALIAS_PORT:-7865}` 且不读 .env —— 后果是：
+# start-all.sh 按 .env 关掉了 7865，watchdog 却仍以为它在，每 30 秒判定一次
+# 「不健康」，连续 3 次就 `start-all.sh --restart`，重启完 7865 还是不启，
+# 于是无限重启。实测 19:39~19:43 重启 6 次。
+#
+# 默认值改成 0，并且**先读环境变量、再读 .env**：环境变量优先，方便临时覆盖。
+TW2API_ALIAS_PORT="${TW2API_ALIAS_PORT:-$(env_get TW2API_ALIAS_PORT || true)}"
+ALIAS_PORT="${TW2API_ALIAS_PORT:-0}"
 INTERVAL="${WATCHDOG_INTERVAL:-30}"     # 检查间隔（秒）
 FAIL_THRESHOLD="${WATCHDOG_FAILS:-3}"   # 连续失败几次才重启
 LOG="data/watchdog.log"
