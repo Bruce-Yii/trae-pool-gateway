@@ -24,15 +24,15 @@
     "upstream.agent_host",
     "upstream.host_discovery"
   ],
-  "guardSha256": "c745bfd130fdd15b88a0482ba18ead53944eeac57e5807d05dec08e525c62415",
+  "guardSha256": "1d543eeda1515b532e38d10eeb99e5dd2a06a4a85f86572a03ce768bc4a92926",
   "policySha256": "08ad52dd1bc7b961ff55cd1686d849c60c3691b10bfee7a7bc388d219bce16f0",
-  "generatedAt": "2026-12-05T10:15:54Z",
+  "generatedAt": "2026-12-05T19:01:03Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
     "builtSha256": "bc216ee2605da22f632ee4d1d070697964e806455e53ba7f31f8b7cad263c850",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "3e8112913d641df4f35b7ba1c4c46100b71a4400ad56010ab27cb09282aecbba",
+    "patchScriptSha256": "6cc3040e8915325417b593947ebb53ab7e709e25038b7979339583a323da06c2",
     "patches": [
       "internal/server/handler.go: R43a handler.go 引入 os（积分降级开关）",
       "internal/server/handler.go: R42a 额度用完自动切积分通道",
@@ -194,6 +194,7 @@
     "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
     "billingDocRef": "docs/12-billing.md",
     "ledgerRef": "docs/WORK-LEDGER.md",
-    "builtFromPatchScriptSha256": "3e8112913d641df4f35b7ba1c4c46100b71a4400ad56010ab27cb09282aecbba"
+    "builtFromPatchScriptSha256": "3e8112913d641df4f35b7ba1c4c46100b71a4400ad56010ab27cb09282aecbba",
+    "binaryStale": true
   }
 }

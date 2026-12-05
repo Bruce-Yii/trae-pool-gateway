@@ -154,7 +154,15 @@ hdr "7. 仓库内不得出现实现语言（只允许胶水层）"
 # .js：只允许 scripts/batch-login.js 和 relogin-due.js 这两个「浏览器自动化胶水」。
 # 它们不实现任何业务逻辑，只是驱动 Playwright 填表单 + 收 token。
 # 论证见 docs/04-risk.md「为什么允许 .js」。不是「开始用 JS 写网关」。
-ALLOWED_RE='\.(sh|py|jq|ya?ml|md|json|lock|example|service|js)$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
+#
+# .ps1：只允许 scripts/win/ 下的「Windows 进程生命周期胶水」
+# （start/stop/watchdog/switch/rollback）。**不是无脑放开 .ps1** —— 限定目录，
+# 这样有人往仓库根丢一个 PowerShell 实现仍然会被拦。
+#
+# 为什么必须允许：2026-12-06 做 Windows 原生版（根治 wslrelay 端口转发卡死），
+# 而 Windows 没有 /bin/bash，进程管理只能用 PowerShell。
+# 论证见 docs/04-risk.md「2026-12-06 放宽：允许 scripts/win/*.ps1」。
+ALLOWED_RE='\.(sh|py|jq|ya?ml|md|json|lock|example|service|js)$|^scripts/win/[^/]+\.ps1$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
 violations="$(git ls-files 2>/dev/null | grep -vE "$ALLOWED_RE" || true)"
 if [ -n "$violations" ]; then
   bad "出现非胶水文件（等于开始自研实现）："
