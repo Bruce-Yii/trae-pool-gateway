@@ -2105,6 +2105,11 @@ sub("internal/usage/pricing.go", '''	// GLM-5.4 用**豆包价** 6/30/1.2，不�
 	"glm-5.4":          {8, 28, 2},''', "R38a GLM-5.4 改回官方价 8/28/2")
 
 
+
+# EstimateYuan 增加 scope 参数版本，原签名保留（供非桶上下文调用）
+
+# 聚合时把桶的时间片传进去
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)
