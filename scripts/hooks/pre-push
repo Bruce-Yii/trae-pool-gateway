@@ -33,6 +33,24 @@ if ! bash scripts/reuse-guard.sh; then
   exit 1
 fi
 
+# 计费与积分守卫：防「可修的错误」复发。
+#
+# 用户 2026-12-05 原话：「我只允许这种客观这种没有办法的误差，
+# 其他的错误，我不允许存在，也不允许复发」
+#
+# 三条：① 对账闸门（台账 vs 官方账单）② 积分渲染守卫 ③ 标题与内容一致性。
+# 查的是**运行中的面板**（HTTP 拉 /panel/app.js），不是 work/upstream-src 旧 clone。
+# 没账单时自动跳过对账并明说跳过，不假装查过。
+if [ -f scripts/billing-guard.sh ]; then
+  echo
+  echo "[pre-push] 计费与积分守卫"
+  if ! bash scripts/billing-guard.sh; then
+    echo
+    echo "[pre-push] 拒绝推送：计费或积分违规"
+    exit 1
+  fi
+fi
+
 echo
 echo "[pre-push] 自检"
 if ! bash tests/smoke.sh > /tmp/prepush-smoke.log 2>&1; then

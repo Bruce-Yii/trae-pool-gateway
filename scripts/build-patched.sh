@@ -541,10 +541,14 @@ func (p *Panel) appJSWithLocalKey(r *http.Request) []byte {
 
 # E1：统计卡「积分合计」放第一排，用户会读成「额度还剩 98.6%，很充裕」。
 # 但 credits 是从登录起就没刷新的坏计数器（台账 D-11：90 分钟不动一分），
-# 而真实额度（元）已经有两个号耗尽。改成显示「已花 ¥X / ¥Y」，积分降级并标注非金额。
+# 而真实额度（元）已经有两个号耗尽。改成显示金额卡，积分降级并标注非金额。
+#
+# ⚠ 标题必须与 R23 的显示口径一致。R23 按用户要求把内容改成「余额 / 总量」，
+# 标题却还写「已花费用」—— 2026-12-05 实测差 ¥191（显示 ¥309 / 真实花费 ¥500）。
+# 标题、公式、悬停提示三者必须说同一件事。
 sub("internal/panel/index.html", '''        <div class="stat"><div class="v frac" id="sCredits">-</div><div class="k">积分合计</div></div>''',
-    '''        <div class="stat" title="按官方计费公式从网关 token 台账推算的累计花费（元，已含 5 折）。口径是「经过本网关的流量」，不等于官方账单。"><div class="v frac" id="sCost">-</div><div class="k">已花费用（元）</div></div>''',
-    "E1a 积分卡直接换成已花费用卡（积分已从项目移除）")
+    '''        <div class="stat" title="剩余额度 = 席位基础会话额度（¥40/席/月）减去本网关累计花费。花费按官方计费公式从 token 台账推算（元，已含 5 折），口径是「经过本网关的流量」，不等于官方账单。"><div class="v frac" id="sCost">-</div><div class="k">剩余额度（元）</div></div>''',
+    "E1a 积分卡换成剩余额度卡（标题与 R23 显示口径一致）")
 
 sub("internal/panel/app.js", '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
     '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');
@@ -1312,8 +1316,9 @@ sub("internal/panel/index.html", '''      </form>
           <table class="kv">
             <tr><td>席位额度</td><td><b>¥40.00</b> / 席 / 月</td><td class="note">来源：官方套餐表「基础会话总限额」</td></tr>
             <tr><td>活动折扣</td><td><b>5 折</b></td><td class="note">实现：逐项 token 四舍五入折半（不是最后乘 0.5）</td></tr>
-            <tr><td>价格表</td><td><b>25 条</b>官方刊例价</td><td class="note">cost_report.py 与 pricing.go 逐条一致</td></tr>
-            <tr><td>未收录单价的模型</td><td><b>显示 —</b></td><td class="note">官方文档没有定价（如 minimax-m4），token 不计入金额</td></tr>
+            <tr><td>价格表</td><td><b>26 条</b>官方刊例价 + 2 个分档模型</td><td class="note">cost_report.py 与 pricing.go 逐条一致（build-patched.sh --verify 断言）</td></tr>
+            <tr><td>未收录单价的模型</td><td><b>显示 —</b></td><td class="note">官方文档没有定价（如 Doubao_1_6 / 自定义模型），token 不计入金额。<b>minimax-m4 已补价 5/20/0.3</b></td></tr>
+            <tr><td>缓存数据不可信的桶</td><td><b>不计入金额</b></td><td class="note">上游没报缓存字段（chn=0）或报了但值没解析出来（chn&gt;0 且 ch=0 且 prompt≥10万）。按 cache=0 算会虚高 50 倍</td></tr>
             <tr><td>口径边界</td><td colspan="2" class="note">只统计经过本网关的流量；IDE 直连与补全不经过，不等于官方账单</td></tr>
           </table>
         </div>
@@ -1345,11 +1350,12 @@ sub("internal/panel/app.js", '''  return '¥' + n.toFixed(2);
 # 所以积分不是「次要信息」，是**假信息**。留着只会让人误判额度。
 # 上游结构体里的 credits 字段不能删（删了编译不过），但**所有显示与计算全部移除**。
 
-# ── R2 删「积分到期提醒」整块
-# 它按 credits 算「该日到期」，而 credits 是不刷新的坏计数器，整块全是假数。
-sub("internal/panel/index.html", '''      <!-- 积分到期提醒：''',
-    '''      <!-- 已移除：积分到期提醒。积分不参与扣费且计数器不刷新，这块全是假数。 -->
-      <!-- ''', "R2 积分到期提醒改为注释")
+# ── R2 已作废（2026-12-05）
+#
+# 旧 R2 只把 `<!-- 积分到期提醒：` 这一行注释掉，`<div class="box">…</div>` 整块表格
+# 完全没动 —— 浏览器把注释提前闭合，表格照常渲染。这是「假移除」。
+# 真正的整块删除在下面的 R6a（锚点跨到 `</div>`）。
+# 这条留着会先命中、导致 R6a 找不到锚点，所以删掉。
 
 # ── R3 删左侧导航「积分构成」入口
 sub("internal/panel/index.html", '''        积分构成</a></li>''', '''''', "R3 删导航积分构成入口")
@@ -1370,10 +1376,39 @@ sub("internal/panel/app.js", '''  $('btnBalanceAll').onclick = async () => {''',
   if ($('btnBalanceAll')) $('btnBalanceAll').onclick = async () => {''',
     "R5a btnBalanceAll 判空")
 
-# ── R6 删账号池页残留的「积分到期提醒」标题与「全部刷新积分」按钮
-sub("internal/panel/index.html", '''<h3>积分到期提醒 <span class="hint">''',
-    '''<h3 style="display:none">已移除 <span class="hint">''',
-    "R6a 积分到期提醒标题隐藏")
+# ── R6 彻底删除「积分到期提醒」整块表格
+#
+# ⚠ 旧版 R6a 只给 `<h3>` 加 `display:none` —— **藏了标题、留了表格**，
+# 浏览器照常渲染。2026-12-05 实测：账号池每行显示 `472` / `491` / `496`，
+# 悬停提示写「该日到期 472 分；账号总余额 472 分」—— 积分就在面板上。
+#
+# 用户原话：「积分是根本没有的东西，你不知道吗，你TM还在拿积分恶心人是吗」
+#
+# 真删：整块 `<div class="box">` 连表头、`expBody`、`expNote` 一起删。
+# 锚点必须跨到 `</div>` 收尾，否则又会只删一半。
+sub("internal/panel/index.html", '''      <!-- 积分到期提醒：数据全来自 /overview 的账号额度快照（credits + expire），
+           打开页面零上游请求。上游按失效时刻先后扣减（FEFO），所以「最近到期」
+           那一行最该先看：它的余额会在那天作废。 -->
+      <div class="box">
+        <header>
+          <h3>积分到期提醒 <span class="hint">按最早到期日聚合 · 「该日到期」= 那天真正作废的积分（不含更晚到期的包）· 日均需耗 = 该日到期 ÷ 距到期天数 · 上游按失效时刻先后自动优先扣减（FEFO）</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="expNote"></span>
+        </header>
+        <div class="tbl-wrap">
+        <table class="acc">
+          <thead><tr>
+            <th>账号</th><th>最近到期</th><th class="num">距到期</th>
+            <th class="num">该日到期</th><th class="num">日均需耗</th>
+          </tr></thead>
+          <tbody id="expBody"></tbody>
+        </table>
+        </div>
+      </div>
+''', '''      <!-- 已删除：积分到期提醒整块表格（2026-12-05）。
+           积分不参与基础会话扣费、计数器不刷新、无法兑换额度 —— 是假信息。
+           旧版 R6a 只给 h3 加 display:none，表格照常渲染，账号池每行显示 472/491/496。 -->
+''', "R6a 彻底删除积分到期提醒表格")
 
 sub("internal/panel/index.html", '''<button class="xs" id="btnBalanceAll">全部刷新积分</button>''',
     '''''', "R6b 删「全部刷新积分」按钮")
@@ -1414,15 +1449,94 @@ sub("internal/panel/app.js", '''  $('pkDetail').addEventListener('click', ev => 
     "R9b pkDetail 判空")
 
 
-# ── R10 修 sCredits 的 null 引用（R1 删卡后的连带问题）
-# R1 删了「积分」统计卡，但 loadOverview 里还有 $('sCredits').textContent = ...
-# 这一行抛 TypeError，**中断整个 loadOverview**，导致后面的「已花费用」永远不填充。
-# 实测：删卡后统计卡「已花费用（元）」显示 -，就是这一行导致的。
-sub("internal/panel/app.js", '''    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
-    '''    // 积分卡已移除（积分不参与扣费）。判空：不判的话这一行抛 TypeError，
-    // 会中断整个 loadOverview，导致后面的「已花费用」永远不填充。
-    if ($('sCredits')) $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
-    "R10 sCredits 判空（否则中断 loadOverview）")
+# ── R10 彻底删除积分合计计算（不是加判空）
+#
+# ⚠ 旧版只加 `if ($('sCredits'))` 判空，`cSum` / `cTot` 两个 reduce 仍在累加
+# `a.credits` / `a.credits_total` —— 积分计算还留在代码里。
+# AGENTS.md 第 16 条：禁止在面板显示**或计算**积分。判空只挡住显示，没挡住计算。
+# 连两个 reduce 一起删。
+sub("internal/panel/app.js", '''    const cSum = list.reduce((s, a) => s + (isUSD(a) ? 0 : (a.credits || 0)), 0);
+    const cTot = list.reduce((s, a) => s + (isUSD(a) ? 0 : (a.credits_total || 0)), 0);
+    $('sCredits').textContent = cSum + (cTot ? '/' + cTot : '');''',
+    '''    // 积分合计已彻底移除（AGENTS.md 第 16 条：禁止显示或计算积分）。
+    // 旧版这里留了 cSum/cTot 两个 reduce 累加 credits，判空后仍会算 —— 一并删掉。''',
+    "R10 彻底删除积分合计计算")
+
+# ── R10b 停掉 renderExpiry 调用
+#
+# 表格 HTML 已在 R6a 整块删除，但 loadOverview 还在调 renderExpiry(list)。
+# 函数体保留（上游 frontend_test.go 靠 extractJSFunc 抽它断言，删了测试挂），
+# 但不再调用 —— 保留函数 + 不调用 = 死代码，界面不显示积分。
+sub("internal/panel/app.js", '''    renderExpiry(list);
+    renderAccounts(list);''',
+    '''    // 积分到期提醒已彻底移除（2026-12-05）：不再调用 renderExpiry。
+    // 函数体留着是因为上游 frontend_test.go 靠 extractJSFunc 抽它断言。
+    renderAccounts(list);''',
+    "R10b 停掉 renderExpiry 调用")
+
+# ── R10c 删除 credTitle / credCell 的积分兜底分支
+#
+# 这两处是**积分显示的最后一层兜底**。之前以「当前不可达（20/20 号都有
+# credits_yuan）」为由放过 —— 那是把「现在没显示」当成「没问题」。
+# 不可达不等于不存在：新号入池还没产生调用时 credits_yuan 为 null，
+# 就会走到这里显示 `472/500` 这种假额度。
+#
+# 改成显示「—」并说明原因（与 expCell 的 0 值处理一致）。
+sub("internal/panel/app.js", '''  return '剩余 / 总额（上游积分包，非金额）';
+}''',
+    '''  // 积分兜底已删除（2026-12-05）：积分不参与扣费、计数器不刷新、无法兑换额度。
+  // 走到这里说明该号还没有经过网关的可计价调用 —— 显示说明而不是假额度。
+  return '该号还没有经过网关的可计价调用，暂无金额（不是花了 0）。';
+}''', "R10c credTitle 删积分兜底")
+
+sub("internal/panel/app.js", '''  return '<div class="n">' + (a.credits || 0) +
+    (a.credits_total ? '<span class="tot">/' + a.credits_total + '</span>' : '') + '</div>';
+}''',
+    '''  // 积分兜底已删除（2026-12-05）。这里只会在 credits_yuan 为 null 时到达
+  // （新号入池、还没产生调用），显示「—」而不是上游积分数字。
+  return '<div class="n" style="color:var(--ink-3)">—</div>';
+}''', "R10d credCell 删积分兜底")
+
+# ── R10e 单号「刷新额度」toast 不再报积分包
+#
+# 点账号行的「刷新」按钮会弹「额度已刷新，积分包 472/500」—— 积分就在提示里。
+# 改成只说「额度已刷新」；美元号仍报美元（那不是积分，是国际版真实口径）。
+sub("internal/panel/app.js", '''            : '，积分包 ' + acc.credits + (acc.credits_total ? '/' + acc.credits_total : ''))
+          : ''), 'ok');''',
+    '''            : '')
+          : ''), 'ok');''', "R10e 刷新额度 toast 删积分包")
+
+# ── R10f 签到 toast 不再报积分
+#
+# 签到已按 AGENTS.md 第 4 条关闭（checkin_enabled=false），但按钮仍在，
+# 点了会弹「签到完成 +N 分」/「本次没有新增积分」。积分不参与扣费、无法兑换额度，
+# 报它只会让人以为签到能换额度。改成只说签到动作本身。
+sub("internal/panel/app.js", '''        let m = r.status === 'already' ? '今天已经签过了'
+          : (r.earned ? '签到完成 +' + r.earned + ' 分' : '签到完成，本次没有新增积分');''',
+    '''        // 积分收益不再回报（积分不参与扣费、无法兑换额度）。
+        let m = r.status === 'already' ? '今天已经签过了' : '签到完成';''',
+    "R10f 单号签到 toast 删积分")
+
+# ── R10g 批量签到汇总不汇总积分
+sub("internal/panel/app.js", '''  const total = ok.reduce((s, r) => s + (r.credits || 0), 0);
+  let msg;
+  if (ok.length) {
+    msg = '签到完成：' + ok.map(r => (r.nickname || r.uid) + ' +' + r.credits).join('、') + '（合计 +' + total + ' 分）';
+  } else if (already) {
+    msg = '今天 ' + already + ' 个账号都已签过，本次没有新增积分';
+  } else {
+    msg = '签到完成，本次没有新增积分';
+  }''',
+    '''  // 积分收益不再汇总（积分不参与扣费、无法兑换额度，AGENTS.md 第 16 条）。
+  let msg;
+  if (ok.length) {
+    msg = '签到完成：' + ok.map(r => (r.nickname || r.uid)).join('、');
+  } else if (already) {
+    msg = '今天 ' + already + ' 个账号都已签过';
+  } else {
+    msg = '签到完成';
+  }''',
+    "R10g 批量签到汇总删积分")
 
 
 # ── R11 删导航「积分构成」整条 li（R3 只删了文字，留下空壳）
@@ -1606,15 +1720,28 @@ sub("internal/panel/app.js", '''      // 「¥200.75 / ¥400.00」需要 168px�
 
 # ── R24 账号表「额度」列也改「余额 / 总量」
 # 现状：¥22.98 / ¥40.00 = 已花 / 总额。改成剩余 / 总额。
+#
+# ⚠ 2026-12-05 修：旧版 `Math.max(0, quota - spent)` 把超支夹成 ¥0，
+# 导致 11126 超 ¥7.95 与 11125 超 ¥0.28 在界面上**完全一样**（都是 ¥0）。
+# HANDOFF.md:197 声称「超支会标红」是假的 —— 实际没有任何标识。
+# 现在超支时显示实际超支额并标红，让「超了多少」一眼可见。
 sub("internal/panel/app.js", '''    return '<div class="n">' + esc(fmtYuan(a.credits_yuan)) +
       (a.quota_yuan > 0 ? '<span class="tot">/' + esc(fmtYuan(a.quota_yuan)) + '</span>' : '') + '</div>';''',
     '''    // 口径：左边余额、右边总量。原来是「已花 / 总额」，用户要求改「剩余 / 总额」。
     const spent = Number(a.credits_yuan) || 0;
     const quota = Number(a.quota_yuan) || 0;
+    if (quota > 0 && spent >= quota) {
+      // 超支：不夹成 0，显示实际超支额并标红。
+      // 旧版 Math.max(0, quota - spent) 让超 ¥7.95 和超 ¥0.28 看起来一样。
+      const over = spent - quota;
+      return '<div class="n" style="color:var(--bad)" title="已超支 ' + esc(fmtYuan(over)) +
+        '（已花 ' + esc(fmtYuan(spent)) + ' / 额度 ' + esc(fmtYuan(quota)) + '）">超支 ' +
+        esc(fmtYuan(over)) + '<span class="tot">/' + esc(fmtYuan(quota)) + '</span></div>';
+    }
     const remain = quota > 0 ? Math.max(0, quota - spent) : 0;
     return '<div class="n">' + esc(fmtYuan(remain)) +
       (quota > 0 ? '<span class="tot">/' + esc(fmtYuan(quota)) + '</span>' : '') + '</div>';''',
-    "R24 账号表额度列改「余额 / 总量」")
+    "R24 账号表额度列改「余额 / 总量」+ 超支标红显示实际超支额")
 
 # ── R25 用量页 KPI「估算费用」也改「余额 / 总量」
 sub("internal/panel/app.js", '''    usKpi(fmtYuanCell(t.credits_yuan).replace(/<[^>]+>/g, ''), '估算费用(元)', 'c-warn',''',
