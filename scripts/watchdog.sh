@@ -43,6 +43,12 @@ gw_alive() {
 
 check_once() {
   if healthy; then
+    # 超支自动禁用（docs/04-risk.md:127 承诺过但从未实现，2026-12-05 补上）。
+    # 放在 healthz 通过之后：网关没起来时 overview 拉不到，跑了也是白跑。
+    # 只在健康时跑，且失败不影响看门狗自己的重启判定。
+    if [ -x scripts/quota-guard.sh ]; then
+      bash scripts/quota-guard.sh >> "$LOG" 2>&1 || true
+    fi
     return 0
   fi
   # healthz 不通：先把进程状态记下来，重启时能区分"进程死了"和"进程活着但不响应"
