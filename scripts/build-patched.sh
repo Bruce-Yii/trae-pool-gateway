@@ -729,21 +729,30 @@ func EstimateYuanKnown(model string, prompt, completion, cached int64, cacheKnow
 		return 0, false
 	}''', "R40a EstimateYuan 加 cacheKnown")
 
-# 聚合入口：chn>0 且 ch>0 才算「缓存数据可信」。
+# 聚合入口：区分「真 0 命中」与「缓存数据坏掉」。
 #
-# 为什么不能只判 chn>0：12-02 那批 chn=22 但 ch=0，是网关没解析出 cache 值，
-# 不是真 0 命中（官方同一时段 96.12%）。只判 chn>0 会把坏数据当 0% 命中，
-# 金额照样放大 50 倍 —— 这是 R40 第一版的错误，已修正。
+# `chn > 0 && ch == 0` 有两种可能，2026-12-05 用官方账单逐行验证区分开：
+#
+#   | 类别       | 桶数 | prompt 范围      | 官方账单            | 判定     |
+#   | 小请求     | 132  | 13 ~ 60,340      | 逐行 cache=0        | 真 0 命中 |
+#   | 12-02 那批 | 8    | 14 万 ~ 796 万   | 同期命中率 96.12%   | 坏数据   |
+#
+# 小请求本来就没缓存可命中（prompt 几十到几千 token），官方也是 0。
+# 12-02 那批是首次跑通时 agent_host 未钉扎企业网关，值没解析出来。
+#
+# 判据：prompt >= 100,000 且 ch 缺失 → 不可信（这种规模几乎必然有缓存）。
+# 与 scripts/cost_report.py 的 cache_trusted() 是同一份逻辑，改一处必须两处一起改。
 sub("internal/usage/usage.go", '''	if y, ok := EstimateYuan(b.Model, b.PT, b.CT, b.CH); ok {
 		g.Yuan += y
 	}''', '''	// R40：缓存数据可信才计入金额。两种不可信情况：
-	//   CHN == 0            上游一次都没报缓存字段
-	//   CHN > 0 但 CH == 0  报了但值没解析出来（12-02 那批，官方同期命中率 96.12%）
-	// 两种都按 CH=0 算会让金额放大 50 倍（缓存单价是未命中的 1/50）。
+	//   CHN == 0                          上游一次都没报缓存字段
+	//   CHN > 0 且 CH == 0 且 PT >= 100000 报了但值没解析出来（12-02 那批，官方同期 96.12%）
+	// 小请求的 CH==0 是**真 0 命中**（官方逐行 cache=0 验证过），必须算钱。
 	// 见 pricing.go EstimateYuanKnown 与 docs/12-billing.md 已知边界 6。
-	if y, ok := EstimateYuanKnown(b.Model, b.PT, b.CT, b.CH, b.CHN > 0 && b.CH > 0); ok {
+	cacheOK := b.CHN > 0 && (b.CH > 0 || b.PT < 100000)
+	if y, ok := EstimateYuanKnown(b.Model, b.PT, b.CT, b.CH, cacheOK); ok {
 		g.Yuan += y
-	}''', "R40b 聚合判 chn>0 且 ch>0")
+	}''', "R40b 聚合区分真 0 命中与坏数据")
 
 # E13：日志表「积分」列 149 条全空（reqCreditCell 读的是上游积分字段，恒 0）。
 # 改成「费用」列，值由后端按该条 token 现算。

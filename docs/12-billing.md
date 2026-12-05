@@ -305,18 +305,58 @@ Python 独立复算          = 508.0614   两侧差 0.016%
 ## 对账方法
 
 ```bash
-# 1. 公式自检（不连服务）
+# 1. 公式自检（不连服务）—— 证明公式对、价表对
 python3 scripts/cost_report.py --verify
 
-# 2. 全量验收（12 项）
-bash work/bill-refactor/acceptance.sh
-
-# 3. 与官方 xlsx 逐行对账
-python3 work/bill-refactor/verify_go_pricing.py
-
-# 4. 逐小时对齐（网关 vs 官方）
-python3 work/bill-refactor/probe_hourly.py
+# 2. 对账（需要官方账单 xlsx）—— 证明数据链路没坏
+python3 scripts/reconcile.py                  # 全部有账单的号
+python3 scripts/reconcile.py --account 11126  # 单个号
+python3 scripts/reconcile.py --json           # 机器可读
 ```
+
+**两个都要跑。** 只跑第 1 条等于没对账 —— 公式自检是「官方 token × 官方价表 vs 官方声明值」，
+同源数据算同源汇总，永远是 0，**证明不了计费对**。详见「已验证的数字」开头的对照表。
+
+`reconcile.py` 的口径：
+
+- **官方金额** = 账单逐行折后 token × 官方价表。
+  **不读「周期金额消耗总量」声明列** —— 那列按计费周期给，而明细可能跨周期，
+  直接读会拿错行（实测 11130 的单日账单读出 0）。
+- **台账金额** = 桶 × `cost_of(cache_known=cache_trusted)`，只取 `<= 账单截止时间` 的桶
+- **阈值** = 绝对差 > ¥1.0 **且** 相对差 > 3% 才算不合格
+
+账单目录：默认找 `D:\12412\Documents` 或 `/mnt/d/12412/Documents`，
+可用 `TRAE_BILL_DIR` 环境变量覆盖。
+
+## 自动对账：已验证不可行（2026-12-05，别再试）
+
+用户要求「不可能天天导账单」。为此把 TRAE 官方 API 全扫了一遍，**结论是拿不到金额**。
+
+| 接口 | 结果 |
+|---|---|
+| `POST /trae/api/v1/pay/query_user_usage_group_by_session` | HTTP 200，但 `total=0` —— **只返回 IDE 客户端发起的 session**，我们流量全走网关，查不到 |
+| `GET /trae/api/v2/pay/ide_user_ent_usage` | 返回 `usage_summary.consumed_amount`，但**是积分不是元**（11126 显示 9.42，官方账单是 40.23）。字段名 `credits_amount` 已经说明 |
+| `GET /trae/api/v1/pay/ide_user_ent_usage` | 同上，`billing_version: 2`，无金额 |
+| 商业账单相关 11 个路径（`get_session_usage` / `query_usage_detail` / `usage_detail` 等） | 404 或不存在 |
+
+**鉴权方式**（实测有效）：`Authorization: Cloud-IDE-JWT <token>`，**不是 `Bearer`**。
+网关 `auths/*.json` 里的 `accessToken` 就能用，不需要 IDE 客户端凭证。
+（`Bearer` 一律 401 `code:1001`。）
+
+**为什么 Trae2api-cn 能自动对账而我们不能**：
+
+他们走 IDE 端点（`/api/ide/v2/llm_raw_chat`），并**把每次请求的 `session_id` 当账单 ID**：
+
+> 旧版 `llm_utils_chat` 按请求体 `session_id` 累计商业账单……该端点的实际发送层
+> 因此为每次请求生成独立账单 ID，写入上游 `session_id` 和 `request_id`
+
+我们用 `llm_utils_chat` + 随机 UUID（`build-patched.sh` 的 `newSessionID()`），
+TRAE 那边不认这个 ID，所以查不到。
+
+**决定：接受 0.94% 误差，靠月度账单校准。**
+
+平时看网关台账（已修好，不再有 50 倍虚高），每月导一次账单跑 `reconcile.py` 核对总量。
+改用 IDE 端点能消除误差，但要重写反代链路、且 IDE 端点工具调用支持不完整 —— 收益不抵成本。
 
 ## 已知边界（不装作没有）
 

@@ -26,13 +26,13 @@
   ],
   "guardSha256": "f48f949ba4e84c753bee1033a45ad0b66258b1e94e0a075b18c5a0f8a7f33a0a",
   "policySha256": "08ad52dd1bc7b961ff55cd1686d849c60c3691b10bfee7a7bc388d219bce16f0",
-  "generatedAt": "2026-12-05T04:38:09Z",
+  "generatedAt": "2026-12-05T04:59:02Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
-    "builtSha256": "87c8719028780b4e1c42cc97dd18526dfd26c7c3b098d0dae39dc9922c6b0070",
+    "builtSha256": "719c0fef8a24f8c2b12e4d9e406d6525ecae91b8b36f7f5c03836c974f18b0c6",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "7f58783f5ad39871e97bfef26f89e06c30a8f9cfcab9f2a50c837f42cd561c7f",
+    "patchScriptSha256": "fa94f86dba349aecde55e8178c1fe41773d53a49d9f28c5cd1e2e616314b123a",
     "patches": [
       "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
       "internal/usage/usage.go: token 累加包进 if ok 分支",
@@ -67,7 +67,7 @@
       "internal/usage/pricing.go: E4e pricing.go 暴露 OfficialPriceCNY",
       "internal/usage/pricing.go: -max",
       "internal/usage/pricing.go: R40a EstimateYuan 加 cacheKnown",
-      "internal/usage/usage.go: R40b 聚合判 chn>0 且 ch>0",
+      "internal/usage/usage.go: R40b 聚合区分真 0 命中与坏数据",
       "internal/panel/index.html: E13a 日志表头 积分 → 费用",
       "internal/panel/panel.go: E13b requestLogs 附带 costs 数组",
       "internal/panel/app.js: E13c 日志行改用费用单元格",
@@ -173,6 +173,6 @@
     "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
     "billingDocRef": "docs/12-billing.md",
     "ledgerRef": "docs/WORK-LEDGER.md",
-    "builtFromPatchScriptSha256": "7f58783f5ad39871e97bfef26f89e06c30a8f9cfcab9f2a50c837f42cd561c7f"
+    "builtFromPatchScriptSha256": "fa94f86dba349aecde55e8178c1fe41773d53a49d9f28c5cd1e2e616314b123a"
   }
 }
