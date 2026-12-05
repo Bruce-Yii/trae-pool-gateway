@@ -220,16 +220,30 @@ fi
 
 # 兼容中继：7865 → 7864
 #
-# 为什么留着它：7865 原本是 tenant-shim.py，2026-12-04 其功能（session_id 注入）
-# 编进二进制后壳被删，但**所有既有客户端（DSH 等）配的 Base URL 都是 7865**，
-# 删掉后它们全部连不上（用户实测："我一直用的都是这个端点"）。
-# 这里用纯 TCP 中继把 7865 接回来，7864 仍是规范入口，两个都能用。
+# **2026-12-06：port-alias.py 已禁用（重命名为 .disabled）**。
+#
+# 为什么：7865 反复被不知名来源拉起（一天内停了三次，每次 ps 都显示相对路径启动、
+# 父进程是 /init —— 是某个遗留调用方的孤儿进程）。而 Windows 原生版根本不需要它。
+# 留着可执行文件就是留一个「任何遗留调用都能把它拉起来」的隐患。
+#
+# 现在加两道闸：
+#   ① .env 里 TW2API_ALIAS_PORT=0（默认值也是 0）
+#   ② 可执行文件不存在 —— 即使有人显式 `--listen 7865`，也没有脚本可跑
+#
+# 要恢复 7865：mv scripts/port-alias.py.disabled scripts/port-alias.py，
+# 再 TW2API_ALIAS_PORT=7865 bash scripts/start-all.sh
+alias_script="$LOCAL_DIR/scripts/port-alias.py"
 if [ "$ALIAS_PORT" != "0" ] && [ -z "$(alias_pids)" ]; then
-  setsid nohup python3 "$LOCAL_DIR/scripts/port-alias.py" \
-    --listen "$ALIAS_PORT" --target "$PORT" \
-    >> data/port-alias.log 2>&1 < /dev/null &
-  disown || true
-  sleep 1
+  if [ ! -f "$alias_script" ]; then
+    printf '%s\n' "[start-all] 想启 7865 中继，但 $alias_script 不存在（已禁用）。" \
+      "  要恢复：mv $alias_script.disabled $alias_script" >&2
+  else
+    setsid nohup python3 "$alias_script" \
+      --listen "$ALIAS_PORT" --target "$PORT" \
+      >> data/port-alias.log 2>&1 < /dev/null &
+    disown || true
+    sleep 1
+  fi
 fi
 
 
