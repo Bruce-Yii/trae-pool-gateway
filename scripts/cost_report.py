@@ -98,18 +98,15 @@ PRICE = {
     "Step-5": (7, 20, 0.7),
     "Step-5-Preview": (7, 20, 0.35),
     # ── GLM ──
-    # GLM-5.4 用**豆包价** 6/30/1.2，不是官方文档的 8/28/2。
+    # GLM-5.4 用**官方价** 8/28/2。
     #
-    # 依据（2026-12-05 实测，见 docs/PROBLEMS-2026-12-05.md P-01）：
-    #   TRAE 服务端把 `glm-5.4` 路由到 **Doubao-Seed-Evolving**（问模型「你是什么模型」→
-    #   答「豆包」，而 glm-5.3 答「GLM」、DeepSeek-V4.1-Flash-1017 答「DeepSeek」）。
-    #   26 号账号官方账单：197 条记在 `Doubao-Seed-Evolving` 名下 ¥32.6419；同时间窗网关
-    #   196 条 `glm-5.4-max` 请求 token 逐条相等（195/196 匹配，时间差 0-1 秒）。
-    #   金额验证：官方 ¥32.6419 = 按豆包价算的 ¥32.6385；按 GLM 价算则是 ¥52.05。
-    # 所以官方文档的 8/28/2 是**名义价，从未实际生效**：按它算面板 ¥279.05，
-    # 官方账单只有 ¥172 量级。价表必须按 TRAE 实际计费价，否则金额对不上账单。
-    # 请求名 → 账单名的映射见下方 BILL_MODEL_MAP。
-    "GLM-5.4": (6, 30, 1.2),
+    # 曾经这里写 6/30/1.2（豆包价），因为 2026-12-05 上午 TRAE 确实把 glm-5.4 路由到
+    # Doubao-Seed-Evolving（两份官方账单坐实）。R35 修好路由后已实测：
+    #   11139 号 3 次 cn:glm-5.4，账单记 **GLM-5.4**，金额 ¥0.0123
+    #   = 43×8 + 426×28（折后 token × 8/28/2）→ 完全吻合。
+    # 所以改回官方价，BILL_MODEL_MAP 里的 glm-5.4 映射也一并删除（R38）。
+    # 历史证据保留在 docs/PROBLEMS-2026-12-05.md P-01：修复前确实是豆包。
+    "GLM-5.4": (8, 28, 2),
     "GLM-5.3-FlashX": (2, 7, 0.57),
     "GLM-5.3-Flash": (0.8, 2.8, 0.23),
     "GLM-5.3": (8, 28, 2),
@@ -201,7 +198,6 @@ BILL_MODEL_MAP = {
     # 金额验证：官方 ¥32.6419 ≈ 按豆包价 ¥32.6385；按 GLM 价 ¥52.05（差 60%）。
     # 另：glm-5.4 是 48 个模型里唯一缺 capability / max_output_tokens /
     #     reasoning_effort_config 的（元数据残缺 = 半成品）。
-    "glm-5.4": ("Doubao-Seed-Evolving", "2026-12-05 实测（身份自检 + 官方账单 + token 逐条匹配）"),
 }
 
 # 官方限时活动折扣的实现方式：逐项 token 四舍五入折半（不是最后乘 0.5）。
@@ -812,23 +808,25 @@ def verify():
 
     # 6) 错路由映射：glm-5.4 必须按豆包价算，且与 pricing.go 一致
     print()
-    print("⑥ 错路由映射（glm-5.4 → Doubao-Seed-Evolving，2026-12-05 实测）")
-    assert PRICE["GLM-5.4"] == PRICE["Doubao-Seed-Evolving"], (
-        "GLM-5.4 必须与 Doubao-Seed-Evolving 同价：%s != %s"
-        % (PRICE["GLM-5.4"], PRICE["Doubao-Seed-Evolving"]))
-    for name in ("glm-5.4", "cn:glm-5.4", "glm-5.4-max", "cn:glm-5.4-max", "GLM-5.4", "glm-5.4__dev"):
-        assert bill_model_of(name) == "Doubao-Seed-Evolving", "映射错：%s → %s" % (name, bill_model_of(name))
-        assert price_of(name) == (6, 30, 1.2), "查价错：%s → %s" % (name, price_of(name))
-        assert price_key(name) == "Doubao-Seed-Evolving", "price_key 错：%s → %s" % (name, price_key(name))
-    print("   glm-5.4 / cn:glm-5.4 / glm-5.4-max / GLM-5.4__dev")
-    print("     → 账单名 Doubao-Seed-Evolving，单价 6/30/1.2 ✓")
-    # 对照组：glm-5.3 路由正常，不许被映射带走
-    assert bill_model_of("glm-5.3") is None, "glm-5.3 路由正常，不该有映射"
-    assert price_of("glm-5.3") == (8, 28, 2), "glm-5.3 仍是 GLM 价"
-    print("   glm-5.3 → 无映射，单价 8/28/2 ✓（对照组：它答「GLM」，路由正常）")
-
+    # ⑥ 错路由映射表：当前必须为空（R38 已回退）
     print()
-    print("=" * 76)
+    print("⑥ 错路由映射（当前应为空）")
+    # R38：R35 修好路由后 glm-5.4 账单改记 GLM-5.4，映射已删除。
+    # 若将来又发现错路由，往 BILL_MODEL_MAP 加条目，本条断言也改成「该条目必须存在」。
+    if BILL_MODEL_MAP:
+        print(f"   ⚠ BILL_MODEL_MAP 非空：{list(BILL_MODEL_MAP)}")
+        print("     如果这是新发现的错路由，把这条断言改成「必须存在」并同步三处映射表")
+    else:
+        print("   BILL_MODEL_MAP 为空 ✓（glm-5.4 路由已修复，无需映射）")
+
+    # glm-5.4 现在按官方价 8/28/2 收，与同厂 glm-5.3 同价
+    assert PRICE["GLM-5.4"] == (8, 28, 2), (
+        "GLM-5.4 必须是官方价 8/28/2：%s" % (PRICE["GLM-5.4"],))
+    assert PRICE["GLM-5.4"] == PRICE["GLM-5.3"], (
+        "GLM-5.4 应与同厂 GLM-5.3 同价（8/28/2）：%s != %s"
+        % (PRICE["GLM-5.4"], PRICE["GLM-5.3"]))
+    print("   glm-5.4 = 8/28/2 = glm-5.3 ✓（官方价，路由已修复）")
+
     print("自检全部通过")
     print("=" * 76)
     return 0
