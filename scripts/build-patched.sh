@@ -77,34 +77,48 @@ def sub(rel, old, new, label):
 
 # ─────────────────────── ① usage.go：失败请求不计费 ───────────────────────
 #
-# ── R42 席位额度用完时自动切积分通道
+# ── R42/R43 席位额度用完时自动切积分通道（**默认关闭**）
 #
 # 背景（2026-12-05 实测，非推测）：
 #
-#   同一个 llm_utils_chat 端点，出站 body 里**带不带 config_name** 决定记到哪本账：
+#   同一个 llm_utils_chat 端点，**主机 + 是否带 config_name** 共同决定记到哪本账：
 #
-#   | 带 config_name   | 走「席位基础会话额度」（每号 40 元/月） | 用完 → 4001 / 4220 拒 |
-#   | 不带 config_name | 走「积分池」（每号 500 积分）          | 不查席位额度，能一直用 |
+#   | 主机                        | 带 config_name | 结果 |
+#   |-----------------------------|----------------|------|
+#   | console.enterprise.trae.cn  | 带             | 扣席位额度（40 元/号/月），用完 4220 |
+#   | console.enterprise.trae.cn  | 不带           | **照样 4220**（企业网关只认席位额度） |
+#   | api5-normal.mchost.guru     | 带             | 4001 参数无效 |
+#   | api5-normal.mchost.guru     | 不带           | 200，扣积分 |
 #
+#   **两个变量都要对**：只摘 config_name 不换主机没用（这就是第一版失败的原因）。
 #   官方文档 `trae-enterprise_ai-chat-related-error-codes.md:149`：
 #     4220 | 席位内自带的 Token 额度已用完，且企业未开通按量计费。
 #
-#   实测证据：
-#     11125（席位额度已用完）带 config_name → 4001/4220；不带 → 200
-#     11125 直连 12 次大请求：积分 28.93 → 33.26（+4.33），500 积分 ≈ 1385 次请求
-#     网关发 glm-5.4（pickOnly=true，自动无 config_name）落在 11125 上 → 200 成功
+# ⚠ **R43 起默认关闭**（只有 `TW2API_CREDIT_FALLBACK=1` 才开）：
 #
-# 现状是**分裂的**：glm-5.4 / minimax-m4 / step-5 走积分通道，额度用完也能用；
-# 主力模型 DeepSeek 等走费用通道，额度用完就废。
+#   2026-12-05 审计发现，消费端把**所有权模型名都路由到同一个后端**：
 #
-# R42 让主力模型也享受同样的降级：先走费用通道，被拒就摘掉 config_name 重发一次。
+#     provider_model_name（TRAE 实际调用的后端）
+#       console:  DeepSeek → ep-...69b5c | Doubao → Doubao-Seed-Evolving | glm-5.3 → ep-...5dqd9
+#       api5:     DeepSeek → ep-...sl4tw | Doubao → ep-...sl4tw         | glm-5.3 → ep-...sl4tw
+#
+#   问模型「你是谁」：api5 上 DeepSeek 与 glm-5.3 都自称「字节跳动研发」，console 上
+#   glm-5.3 自称「Z Large」、Doubao 自称「字节自研」—— 企业网关是正确区分的。
+#
+#   所以开这个开关 =「40 元额度用完还能继续用，但**模型名不再可信**：
+#   按 DeepSeek 的价格付费、拿豆包的结果」。默认关闭，只在「不关心具体模型、
+#   只要有个能用的」场景下由运维显式打开。
 #
 # **只重发一次**，且只在「明确是额度/参数问题」时重发 —— 别的错误（429 限流、
-# 5xx 上游故障、401 token 失效）该换号就换号，该罚号就罚号，不能靠摘字段绕过去。
+# 5xx 上游故障、401 token 失效）该换号就换号、该罚号就罚号，不能靠摘字段绕过去。
 #
-# 副作用：没有了。选号、冷却、粘性、台账、协议转换、token 续期全在网关里照常工作，
-# 摘掉的只是「记到哪本账」这一个字段。模型由 `model` 决定，max 上下文由 `__max`
-# 后缀决定，tools 由网关转换 —— 都与 config_name 无关。
+# 失败只在「降级后仍失败」时记账：降级是内部流程，不该污染失败数
+# （2026-12-05 审计：原来降级前记一次 false，导致台账失败数虚高、面板显示虚高）。
+sub("internal/server/handler.go", '''	"log"
+	"net/http"''', '''	"log"
+	"net/http"
+	"os"''', "R43a handler.go 引入 os（积分降级开关）")
+
 sub("internal/server/handler.go", '''	attemptStart := time.Now()
 	rc, status, respBody, terr := h.cfg.Upstream.ChatStream(acct, body)
 	if terr != nil {
@@ -127,11 +141,13 @@ sub("internal/server/handler.go", '''	attemptStart := time.Now()
 	// R42：席位额度用完 → 摘掉 config_name 走积分通道重发一次。
 	// 判据只认「4001 参数无效 / 4220 额度用完」两类，别的一律不重发
 	// （429 限流、5xx 上游故障、401 token 失效该换号/罚号，不能靠摘字段绕过去）。
-	if status >= 400 && isQuotaExhausted(status, respBody) {
+	//
+	// R43：**默认关闭**（TW2API_CREDIT_FALLBACK=1 才开）。原因见 R42c 的注释：
+	// 消费端把所有权模型名都路由到同一个后端，开了等于「按 DeepSeek 的价拿豆包的结果」。
+	if os.Getenv("TW2API_CREDIT_FALLBACK") == "1" && status >= 400 && isQuotaExhausted(status, respBody) {
 		if retryBody, ok := stripConfigName(body); ok {
 			log.Printf("R42 席位额度用完 uid=%s model=%s（status=%d）→ 切 api5-normal + 摘 config_name 走积分通道重发",
 				acct.UID, peek.Model, status)
-			h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
 			attemptStart = time.Now()
 			rc, status, respBody, terr = h.cfg.Upstream.ChatStreamAt(acct, retryBody, upstream.AgentHost)
 			if terr != nil {
@@ -232,11 +248,16 @@ sub("internal/server/handler.go", '''		// 首包门（照 agent2api forward.rs �
 				if c, ok := w.(interface{ committed() bool }); ok {
 					sent = c.committed()
 				}
-				if !sent && (se.Code == 4220 || se.Code == 4001) {
+				if os.Getenv("TW2API_CREDIT_FALLBACK") == "1" && !sent && (se.Code == 4220 || se.Code == 4001) {
 					if retryBody, ok := stripConfigName(body); ok {
 						log.Printf("R42 流内额度错误 uid=%s model=%s code=%d → 切 api5-normal + 摘 config_name 走积分通道重发",
 							acct.UID, peek.Model, se.Code)
-						h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+						// **不要在这里 noteUsage(false)**：降级是内部流程，最终很可能成功。
+						// 2026-12-05 审计发现：原来这行会让台账的失败数虚高
+						// （15 点后 63 请求记了 12 次失败，日志只有 3 次真失败），
+						// 面板「失败 N」虚高，对账的 q-e（成功数）也会偏少。
+						// 失败只在「降级后仍失败」的路径记（见下面的 status2 >= 400 分支）。
+						attemptStart = time.Now()
 						// **必须同时换主机**：企业网关（console）只认席位额度，
 						// 摘掉 config_name 照样 4220（2026-12-05 实测）。
 						// 消费端网关（api5-normal）+ 无 config_name 才是积分通道。
