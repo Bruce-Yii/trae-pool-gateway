@@ -114,6 +114,10 @@ PRICE = {
     "GLM-5.3-Flash": (0.8, 2.8, 0.23),
     "GLM-5.3": (8, 28, 2),
     # ── MiniMax ──
+    # MiniMax-M4：官方价表 5/20/0.3。之前漏抄，面板显示「未收录」。
+    # 2026-12-05 用 11139 号账单反推验证：6 条折后合计 ¥0.0062，
+    # 按此价算 (86×5 + 280×20 + 544×0.3)/1e6 = ¥0.006193 ✓
+    "MiniMax-M4": (5, 20, 0.3),
     "MiniMax-M3.1-Flash": (1, 4, 0.1),
     "MiniMax-M3": (2.1, 8.4, 0.42),
     # ── Qwen ──
@@ -736,9 +740,11 @@ def verify():
     # 4) 无价模型必须返回 None（不许静默 0）
     print()
     print("④ 无价模型必须返回 None")
-    assert cost_of("minimax-m4", 100, 10, 0) is None
+    # 2026-12-05：minimax-m4 已补价（官方 5/20/0.3，用 11139 账单验证过），
+    # 不再是无价模型。改用真正查不到价的模型来测这条规则。
+    assert cost_of("minimax-m4", 100, 10, 0) is not None, "minimax-m4 已补价，不该再返回 None"
     assert cost_of("some-unknown", 1, 1, 0) is None
-    print("   minimax-m4 / some-unknown → None ✓（调用方必须显式展示，不许当 0）")
+    print("   minimax-m4 → 有价 ✓ / some-unknown → None ✓（无价必须显式展示，不许当 0）")
 
     # 5) 边界：缓存超输入、负数
     print()

@@ -1977,6 +1977,22 @@ sub("internal/upstream/constants.go", '''	EpChat   = "/api/agent/v3/llm_utils_ch
 
 	EpChat   = "/api/agent/v3/llm_utils_chat"''', "R35b 新增四个面的常量")
 
+# ── R36 补上 MiniMax-M4 官方价（5/20/0.3）
+#
+# 2026-12-05 用 11139 号官方账单反推确认：
+#   6 条 minimax-m4 调用（折后 in=105×6, out=26+25+34+134+19+42, cache=96×5+64）
+#   账单合计 ¥0.0062
+#   按 5/20/0.3 算：(86×5 + 280×20 + 544×0.3)/1e6 = ¥0.006193  ✓ 完全吻合
+#
+# 官方价表（docs/upstream/trae-docs/native/billing-items-2026-12-05.md）里
+# 一直有这一行，是我们抄价表时漏了。后果：面板把这个模型显示成「未收录」，
+# 金额不计入 —— 而它现在真的能用了（R35 修好路由），漏价就会少算钱。
+sub("internal/usage/pricing.go", '''	"minimax-m3.1-flash": {1, 4, 0.1},''',
+    '''	// R36 补上：官方价表 5/20/0.3，2026-12-05 用 11139 号账单反推验证过
+	// （6 条合计 ¥0.0062 ↔ 按此价算 ¥0.006193）。之前漏抄，面板显示「未收录」。
+	"minimax-m4":         {5, 20, 0.3},
+	"minimax-m3.1-flash": {1, 4, 0.1},''', "R36a pricing.go 补 MiniMax-M4 价")
+
 print("  补丁应用成功，共 %d 处：" % len(applied))
 for a in applied:
     print("    - " + a)

@@ -26,13 +26,13 @@
   ],
   "guardSha256": "f48f949ba4e84c753bee1033a45ad0b66258b1e94e0a075b18c5a0f8a7f33a0a",
   "policySha256": "9d1bb5139ed221d320da810f4910759f8cc0dd58cd4ebce3a6a6513a602e1587",
-  "generatedAt": "2026-12-04T23:30:37Z",
+  "generatedAt": "2026-12-05T00:07:01Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
-    "builtSha256": "49281bd6e446e240fc556a25bd71eeb58ab4260fe4be4b2fe3d458965a0dac7a",
+    "builtSha256": "6b11ef253bf7c8b5a97613da20a9d2a6725145b176ceec5905f4524be5b47e3d",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "f84db902ab628e12b6d822f8790734fac2389d1fad63f26c36cf31aaa58c0937",
+    "patchScriptSha256": "d86bde7d9d580473694b2466dc4765162f0d49935a3a2373259da196b66851bc",
     "patches": [
       "internal/usage/usage.go: bucket 增加 PTErr/CTErr 字段",
       "internal/usage/usage.go: token 累加包进 if ok 分支",
@@ -161,12 +161,13 @@
       "internal/server/handler.go: T2a [max] 日志打客户端请求名 + 触发原因",
       "internal/panel/index.html: T2b 面板配置页标注 Max 行为（只读说明）",
       "internal/upstream/client.go: R35a FetchModels 补拉四个面",
-      "internal/upstream/constants.go: R35b 新增四个面的常量"
+      "internal/upstream/constants.go: R35b 新增四个面的常量",
+      "internal/usage/pricing.go: R36a pricing.go 补 MiniMax-M4 价"
     ],
     "reason": "两条独立理由。① 失败请求 token 与成功请求混在同一台账：上游 Recorder.Add 不区分 ok，把失败 token 也累加进 PT/CT/CH。2026-12-04 用逐小时对齐验证（5 个可比小时、网关与官方 xlsx 逐字节相等、差=0），该偏差在这批数据上**未观察到**；补丁保留（把失败 token 分离到 PTErr/CTErr 是更正确的设计），但不再以「+24.6% 偏差」为据。② 面板把积分当计费单位显示：官方计费口径是元（enterprise_billing-items.md 计费公式与单价表），而 credits 是积分且是坏计数器（90 分钟内消耗 ¥5.87 的 token，10 个号 credits 一分未动，8 个快照实测）。补丁新增官方元价表与 EstimateYuan，积分字段原样保留、不做任何换算（AGENTS.md 第 16 条）。",
     "docRef": "docs/04-risk.md#2026-12-04-白名单补一条godev",
     "billingDocRef": "docs/12-billing.md",
     "ledgerRef": "docs/WORK-LEDGER.md",
-    "builtFromPatchScriptSha256": "f84db902ab628e12b6d822f8790734fac2389d1fad63f26c36cf31aaa58c0937"
+    "builtFromPatchScriptSha256": "d86bde7d9d580473694b2466dc4765162f0d49935a3a2373259da196b66851bc"
   }
 }
