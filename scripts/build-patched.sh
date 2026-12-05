@@ -76,6 +76,204 @@ def sub(rel, old, new, label):
 
 
 # ─────────────────────── ① usage.go：失败请求不计费 ───────────────────────
+#
+# ── R42 席位额度用完时自动切积分通道
+#
+# 背景（2026-12-05 实测，非推测）：
+#
+#   同一个 llm_utils_chat 端点，出站 body 里**带不带 config_name** 决定记到哪本账：
+#
+#   | 带 config_name   | 走「席位基础会话额度」（每号 40 元/月） | 用完 → 4001 / 4220 拒 |
+#   | 不带 config_name | 走「积分池」（每号 500 积分）          | 不查席位额度，能一直用 |
+#
+#   官方文档 `trae-enterprise_ai-chat-related-error-codes.md:149`：
+#     4220 | 席位内自带的 Token 额度已用完，且企业未开通按量计费。
+#
+#   实测证据：
+#     11125（席位额度已用完）带 config_name → 4001/4220；不带 → 200
+#     11125 直连 12 次大请求：积分 28.93 → 33.26（+4.33），500 积分 ≈ 1385 次请求
+#     网关发 glm-5.4（pickOnly=true，自动无 config_name）落在 11125 上 → 200 成功
+#
+# 现状是**分裂的**：glm-5.4 / minimax-m4 / step-5 走积分通道，额度用完也能用；
+# 主力模型 DeepSeek 等走费用通道，额度用完就废。
+#
+# R42 让主力模型也享受同样的降级：先走费用通道，被拒就摘掉 config_name 重发一次。
+#
+# **只重发一次**，且只在「明确是额度/参数问题」时重发 —— 别的错误（429 限流、
+# 5xx 上游故障、401 token 失效）该换号就换号，该罚号就罚号，不能靠摘字段绕过去。
+#
+# 副作用：没有了。选号、冷却、粘性、台账、协议转换、token 续期全在网关里照常工作，
+# 摘掉的只是「记到哪本账」这一个字段。模型由 `model` 决定，max 上下文由 `__max`
+# 后缀决定，tools 由网关转换 —— 都与 config_name 无关。
+sub("internal/server/handler.go", '''	attemptStart := time.Now()
+	rc, status, respBody, terr := h.cfg.Upstream.ChatStream(acct, body)
+	if terr != nil {
+		h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+		h.cfg.Pool.NoteError(acct.UID)
+		return false, terr
+	}
+	if status >= 400 {
+		kind := upstream.Classify(status, string(respBody))
+		h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+		h.noteFailure(acct.UID, peek.Model, kind)
+		return false, &upstream.Error{Kind: kind, Status: status, Msg: string(respBody)}
+	}''', '''	attemptStart := time.Now()
+	rc, status, respBody, terr := h.cfg.Upstream.ChatStream(acct, body)
+	if terr != nil {
+		h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+		h.cfg.Pool.NoteError(acct.UID)
+		return false, terr
+	}
+	// R42：席位额度用完 → 摘掉 config_name 走积分通道重发一次。
+	// 判据只认「4001 参数无效 / 4220 额度用完」两类，别的一律不重发
+	// （429 限流、5xx 上游故障、401 token 失效该换号/罚号，不能靠摘字段绕过去）。
+	if status >= 400 && isQuotaExhausted(status, respBody) {
+		if retryBody, ok := stripConfigName(body); ok {
+			log.Printf("R42 席位额度用完 uid=%s model=%s（status=%d）→ 切 api5-normal + 摘 config_name 走积分通道重发",
+				acct.UID, peek.Model, status)
+			h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+			attemptStart = time.Now()
+			rc, status, respBody, terr = h.cfg.Upstream.ChatStreamAt(acct, retryBody, upstream.AgentHost)
+			if terr != nil {
+				h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+				h.cfg.Pool.NoteError(acct.UID)
+				return false, terr
+			}
+			// 重发仍失败：按正常失败路径走，让池子决定冷却/换号。
+		}
+	}
+	if status >= 400 {
+		kind := upstream.Classify(status, string(respBody))
+		h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+		h.noteFailure(acct.UID, peek.Model, kind)
+		return false, &upstream.Error{Kind: kind, Status: status, Msg: string(respBody)}
+	}''', "R42a 额度用完自动切积分通道")
+
+# R42 的两个辅助函数。isQuotaExhausted 认「额度/参数」两类错误码，
+# stripConfigName 摘掉 config_name 字段（body 里没有就返回 ok=false，不重发）。
+sub("internal/server/handler.go", '''func (h *Handler) attempt(w http.ResponseWriter, acct *auth.Auth, body []byte, peek chatRequest, sessKey string, tr *reqTrace, shown string) (bool, error) {''',
+    '''// isQuotaExhausted 判断上游的拒绝是不是「席位额度用完」。
+//
+// 官方 `trae-enterprise_ai-chat-related-error-codes.md:149`：
+//   4220 | 席位内自带的 Token 额度已用完，且企业未开通按量计费。
+//
+// 4001 也会在额度用完时出现（实测 11125 带 config_name 时回 4001），因为
+// TRAE 先按 config_name 找槽位，槽位不可用就报参数无效。
+//
+// **只认这两类。** 429（限流）/ 5xx（上游故障）/ 401（token 失效）不是额度问题，
+// 摘掉 config_name 重发只会让一个本该罚号的错误变成两倍请求量。
+func isQuotaExhausted(status int, body []byte) bool {
+	if status < 400 || status >= 500 {
+		return false
+	}
+	s := string(body)
+	return strings.Contains(s, `"code":4220`) || strings.Contains(s, `"code":4001`) ||
+		strings.Contains(s, "code=4220") || strings.Contains(s, "code=4001")
+}
+
+// stripConfigName 摘掉出站 body 里的 config_name，让 TRAE 把这次调用记到积分池
+// 而不是席位额度（2026-12-05 实测：同一端点，带不带这个字段决定记哪本账）。
+//
+// 返回 ok=false 表示 body 里本来就没有 config_name（pickOnly 模型），
+// 调用方不该重发 —— 那等于原样再打一次上游。
+func stripConfigName(body []byte) ([]byte, bool) {
+	var obj map[string]any
+	if err := json.Unmarshal(body, &obj); err != nil {
+		return nil, false
+	}
+	if _, has := obj["config_name"]; !has {
+		return nil, false
+	}
+	delete(obj, "config_name")
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func (h *Handler) attempt(w http.ResponseWriter, acct *auth.Auth, body []byte, peek chatRequest, sessKey string, tr *reqTrace, shown string) (bool, error) {''',
+    "R42b 额度判据与摘 config_name 辅助函数")
+
+# ── R42c 流式首帧额度错误 → 切积分通道
+#
+# R42a 判的是 `status >= 400`，但**流式请求的额度错误不走 HTTP 4xx** ——
+# TRAE 回的是 HTTP 200 + SSE 里的 `event:error`（code=4220/4001）。
+# 实测：网关发 DeepSeek 到 11125（额度用完）→ HTTP 200、SSE 首帧 error，
+# 所以 R42a 的判据根本进不来，必须在流式首帧错误这条路上也判一次。
+#
+# 位置：流式分支的「首包门」——错误落在第一帧、一个字节都还没写给客户端时。
+# 那是唯一可无损重试的时机：已经开过口的流重发会让客户端看到两段内容。
+sub("internal/server/handler.go", '''		// 首包门（照 agent2api forward.rs 的 prefetch_head）：流内错误落在第一帧、
+		// 一个字节都还没写出时，solosse 只把它交回来、不写下发 —— 这次尝试对客户端
+		// 完全透明，换号重试即可（账号已在 onErr 里按分类罚过）。
+		if serr != nil {
+			var se *upstream.SOLOStreamError
+			if errors.As(serr, &se) {
+				h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+				return false, serr
+			}
+		}''', '''		// 首包门（照 agent2api forward.rs 的 prefetch_head）：流内错误落在第一帧、
+		// 一个字节都还没写出时，solosse 只把它交回来、不写下发 —— 这次尝试对客户端
+		// 完全透明，换号重试即可（账号已在 onErr 里按分类罚过）。
+		if serr != nil {
+			var se *upstream.SOLOStreamError
+			if errors.As(serr, &se) {
+				// R42：额度用完（4220/4001）→ 摘掉 config_name 走积分通道原地重发一次。
+				// 判据见 isQuotaExhausted 的注释；这里只认业务码本身，不扫文案。
+				//
+				// 为什么原地重发而不是返回 error 让轮转换号：轮转循环会把这一号记进
+				// `tried`，同号再也选不到 —— 而「额度用完」恰恰是该号最该继续干的情况
+				// （它还有 500 积分可用）。换号等于把一个能用的号当废号丢掉。
+				//
+				// 只在「一个字节都还没写给客户端」时重发 —— 首帧错误才可无损重试，
+				// 已经开过口的流重发会让客户端看到两段内容。
+				sent := false
+				if c, ok := w.(interface{ committed() bool }); ok {
+					sent = c.committed()
+				}
+				if !sent && (se.Code == 4220 || se.Code == 4001) {
+					if retryBody, ok := stripConfigName(body); ok {
+						log.Printf("R42 流内额度错误 uid=%s model=%s code=%d → 切 api5-normal + 摘 config_name 走积分通道重发",
+							acct.UID, peek.Model, se.Code)
+						h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+						// **必须同时换主机**：企业网关（console）只认席位额度，
+						// 摘掉 config_name 照样 4220（2026-12-05 实测）。
+						// 消费端网关（api5-normal）+ 无 config_name 才是积分通道。
+						rc2, status2, respBody2, terr2 := h.cfg.Upstream.ChatStreamAt(acct, retryBody, upstream.AgentHost)
+						if terr2 != nil {
+							h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+							h.cfg.Pool.NoteError(acct.UID)
+							return false, terr2
+						}
+						if status2 >= 400 {
+							// 重发仍被拒：按正常失败路径走，让池子决定冷却/换号。
+							kind := upstream.Classify(status2, string(respBody2))
+							h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+							h.noteFailure(acct.UID, peek.Model, kind)
+							return false, &upstream.Error{Kind: kind, Status: status2, Msg: string(respBody2)}
+						}
+						// 积分通道通了：拿新流重跑一遍流式处理，下面原有的判定照常生效。
+						cont = upstream.NewContinueReader(h.cfg.Upstream, acct, retryBody, rc2)
+						streamErr = false
+						usg, serr = upstream.StreamWithErrorModel(w, cont, func(se2 *upstream.SOLOStreamError) {
+							streamErr = true
+							h.handleStreamError(acct.UID, peek.Model, se2)
+						}, stat, shown)
+						cont.Close()
+						rc2.Close()
+					}
+				}
+				if serr != nil {
+					var se3 *upstream.SOLOStreamError
+					if errors.As(serr, &se3) {
+						h.noteUsage(acct.UID, peek.Model, attemptStart, false, nil, tr)
+						return false, serr
+					}
+				}
+			}
+		}''', "R42c 流式首帧额度错误切积分通道")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
@@ -83,6 +281,44 @@ sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	// 官方计费只算成功请求，混进来会让金额偏高。
 	PTErr int64 `json:"pe,omitempty"`
 	CTErr int64 `json:"ce,omitempty"`''', "bucket 增加 PTErr/CTErr 字段")
+
+# ── R42d ChatStreamAt：可指定 agent 基址
+#
+# R42 重发要换主机（console 企业网关 → api5-normal 消费端），但 ChatStream 的
+# 基址来自 `agentBaseFor`（Client 级、按 realm 解析），没法在调用点覆盖。
+# 抽一个 `ChatStreamAt(a, body, base)`：base 非空时用它，否则走原来的
+# `agentBaseFor(a)`。这样 ChatStream 保持原语义，R42 也能指定主机。
+sub("internal/upstream/client.go", '''func (c *Client) ChatStream(a *auth.Auth, body []byte) (rc io.ReadCloser, status int, respBody []byte, err error) {
+	req, err := http.NewRequest(http.MethodPost, c.agentBaseFor(a)+EpChat, bytes.NewReader(PrepareBody(body)))
+	if err != nil {
+		return nil, 0, nil, err
+	}''', '''func (c *Client) ChatStream(a *auth.Auth, body []byte) (rc io.ReadCloser, status int, respBody []byte, err error) {
+	return c.ChatStreamAt(a, body, "")
+}
+
+// ChatStreamAt 同 ChatStream，但 base 非空时用它替代 `agentBaseFor(a)` 作为出站主机。
+//
+// 存在的理由（2026-12-05 实测）：同一个账号、同一个 body，两个 agent 主机的计费口径
+// **完全不同**——
+//
+//	| 主机                                  | 带 config_name | 不带 config_name |
+//	|---------------------------------------|----------------|------------------|
+//	| console.enterprise.trae.cn（企业租户） | 4220 额度用完  | 4220 额度用完    |
+//	| api5-normal.mchost.guru（消费端）      | 4001 参数无效  | **200，扣积分**  |
+//
+// 所以「席位额度用完还能不能用」取决于**主机 + 是否带 config_name 两个变量**，
+// 只摘 config_name 是不够的（企业网关上照样 4220）。R42 的降级必须同时换主机。
+//
+// 代价：消费端主机**不命中 prompt cache**（实测 cache_read_input_tokens 恒 0，
+// 企业端 99.9%），所以同样的正文要花约 9 倍积分。只在额度真用完时才降级。
+func (c *Client) ChatStreamAt(a *auth.Auth, body []byte, base string) (rc io.ReadCloser, status int, respBody []byte, err error) {
+	if base == "" {
+		base = c.agentBaseFor(a)
+	}
+	req, err := http.NewRequest(http.MethodPost, base+EpChat, bytes.NewReader(PrepareBody(body)))
+	if err != nil {
+		return nil, 0, nil, err
+	}''', "R42d ChatStreamAt 支持指定 agent 主机")
 
 sub("internal/usage/usage.go", '''	if d.HasPromptTokens {
 		b.PT += d.PromptTokens

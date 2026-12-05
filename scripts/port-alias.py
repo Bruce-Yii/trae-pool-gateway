@@ -93,7 +93,11 @@ def main():
     except OSError as e:
         sys.stderr.write(f"[alias] 绑不上 {args.host}:{args.listen}: {e}\n")
         return 1
-    srv.listen(128)
+    # backlog 显式给 256：AGENTS.md 第 13 条要求两个服务端都 >= 256。
+    # 这里是裸 socket 转发，不是 HTTPServer，但 backlog 的语义一样 ——
+    # DSH 的 SSE 长连接几条就能占满小队列（Python 默认只有 5），
+    # 症状是「WSL 内 200、Windows 侧全超时」，且任意模型都一样。
+    srv.listen(256)
 
     sys.stderr.write(f"[alias] {args.host}:{args.listen} → 127.0.0.1:{args.target}\n")
     sys.stderr.flush()
