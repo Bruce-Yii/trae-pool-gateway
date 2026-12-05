@@ -312,3 +312,42 @@ Linux 分支一个字没改（仍是"磁盘二进制 == 锁的 sourceBuild.built
 
 **验证**：`work/fix-macos/REPORT.md`。macOS 沙箱里 4 条反向测试全被拦住（换二进制 / `baseTag≠tag` /
 `version` 不符 / `source≠git`），合法安装态通过；Linux 侧 `reuse-guard` 在真实仓库 rc=0。
+
+---
+
+## 2026-12-05 白名单补两条：TRAE 官方 agent 网关
+
+`scripts/probe-accounts.py` 直连 TRAE 上游逐号验证「号还能不能用」，用到两个域名：
+
+```
+https://api5-normal.mchost.guru     AgentHost（对话网关，constants.go:22）
+https://trae-api-cn.mchost.guru     RefererBaseCN（Referer 基准，constants.go:75）
+```
+
+### 为什么不是偷懒
+
+**这两个不是新增外部依赖，是网关本体一直在连的官方地址。**
+`app/tw2api` 的 `internal/upstream/constants.go` 把 `AgentHost` 钉成
+`https://api5-normal.mchost.guru`，所有模型请求都打它；`RefererBaseCN` 用来拼出站 Referer。
+
+守卫第 8 条之前没抓到，是因为它只扫 `scripts` 与仓库根，而这两个常量在 `work/upstream-src`
+（守卫排除该目录）。probe 脚本放进 `scripts/` 后才被扫到 —— **这是守卫覆盖范围的补全，
+不是边界放宽。**
+
+第 8 条的目的是「防止脚本偷偷连别的服务」。这里恰恰相反：脚本显式地、唯一地连
+TRAE 官方网关，用来验证我们自己的号池。与已放行的 `api.trae.cn`
+（`auths` 的 `apiHost` 字段）和 `console.enterprise.trae.cn`（授权页）同性质。
+
+### 为什么必须直连而不是走网关
+
+第一版探针用「暂停其它号、只留目标」来固定账号，把 18 个号全暂停了，网关选不到号 ——
+用户报「网关挂了」。**测号不能改号池状态。** 直连上游只读 `auths/*.json` 的
+`accessToken`，对网关零副作用，这是唯一安全的验证方式。
+
+### 边界
+
+- 只发 `max_tokens=8` + 短 prompt，单号约 30-80 token ≈ ¥0.0001
+- 只读 `auths/` 里的 token，不写任何凭证、不落盘到仓库
+- 不批量登录、不改设备指纹、不做任何规避检测的动作（AGENTS.md 第 2 条仍然有效）
+
+**验证**：2026-12-05 13:19 实跑 20 个号，20/20 能调通，总成本 < ¥0.01。

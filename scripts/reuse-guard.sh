@@ -169,7 +169,13 @@ hdr "8. 外呼地址必须命中白名单"
 # 也算进台账（金额偏高 +24.6%），必须在源码层修，而修就要 Go 工具链。
 # api.trae.cn：batch-login.js 写进 auths 的 apiHost 字段（不是脚本自己外呼，
 # 是给网关用的上游基址）。守卫按文本扫，分不清「写进配置」和「真的去连」。
-ALLOWED_HOSTS='^(raw\.githubusercontent\.com|github\.com|api\.github\.com|ghcr\.io|tailscale\.com|get\.docker\.com|127\.0\.0\.1|localhost|console\.enterprise\.trae\.cn|api\.trae\.cn|www\.apple\.com|go\.dev)$'
+#
+# api5-normal.mchost.guru / trae-api-cn.mchost.guru：TRAE 官方 agent 网关
+# （constants.go 的 AgentHost / RefererBaseCN），网关本体一直在连。
+# scripts/probe-accounts.py 直连它逐号验证号还能不能用 —— 详见 docs/04-risk.md
+# 「2026-12-05 白名单补两条」。这两个域名之前没被扫到，是因为常量在
+# work/upstream-src（守卫排除该目录），不是新增依赖。
+ALLOWED_HOSTS='^(raw\.githubusercontent\.com|github\.com|api\.github\.com|ghcr\.io|tailscale\.com|get\.docker\.com|127\.0\.0\.1|localhost|console\.enterprise\.trae\.cn|api\.trae\.cn|api5-normal\.mchost\.guru|trae-api-cn\.mchost\.guru|www\.apple\.com|go\.dev)$'
 # 原来只扫 `scripts config`，.github/workflows 或仓库根的外呼都能绕过。
 urls="$(git grep -hoE 'https?://[A-Za-z0-9._:-]+' -- . ':!docs' ':!work' ':!*.md' 2>/dev/null \
         | grep -v "^${SELF}" | sed -E 's#^https?://##' | cut -d: -f1 | cut -d/ -f1 | sort -u || true)"
