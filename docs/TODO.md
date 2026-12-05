@@ -3,14 +3,83 @@
 > 这是**要做的事**，不是问题描述。每完成一条就勾掉，不留"以后再处理"的模糊状态。
 > 问题本身在 `docs/PROBLEMS-2026-12-05.md`，协作记录在 `docs/WORK-LEDGER.md`。
 
-**更新：2026-12-05 15:55**
+**更新：2026-12-05 18:40**
 
 ---
 
 ## 当前状态：没有 P0 / P1 待办
 
-2026-12-05 的 8 个模块问题已全部闭环（详见 `docs/PROBLEMS-2026-12-05.md`）。
-积分通道（R42）已上线并实测通过。下面只剩低优先级清理项。
+功能层面全部正常。剩下三类：① 下次重编时顺手做的清理（见下）② 额度资源 ③ 客观限制。
+
+---
+
+# 下次重编时一起做（用户 2026-12-05 决定：攒着，别为它单独重启）
+
+这两件事**都不影响功能**，改它们要重编 + 重启网关（约 1 分钟中断），
+所以攒到下次有别的理由必须重编时一并做。
+
+## [ ] A. 删掉积分到期提醒的死代码（约 60 行）
+
+**现状**：`internal/panel/app.js` 里这几个还在：
+
+```
+renderExpiry        积分到期提醒渲染（约 40 行）
+applyExpToggle      收纳行展开/收起（约 12 行）
+EXP_HEAD / expOpen  两个模块级变量
+expBody 事件监听器   约 6 行（引用上面已删的变量）
+```
+
+它要操作的 `expBody` / `expNote` 两个 DOM 元素在今天的补丁里已删掉，
+所以 `renderExpiry` 入口 `if (!tb) return;` 直接短路 —— **不渲染、不报错、不显示积分**。
+
+**为什么仍要删**：
+1. `TestAppJSIdsExistInHTML` 会一直红（app.js 引用了 index.html 里不存在的 id），
+   下一个人看到红灯会以为是真问题，白排查一轮
+2. 「面板不显示积分」是明确边界（AGENTS.md 第 16 条），那这份渲染积分的代码就不该存在
+
+**已知的坑（我 18:00 踩过，别再踩）**：
+- 删 `expBody` 事件监听器时漏了，它引用的 `expOpen` / `applyExpToggle` 已被删 → 真触发会 ReferenceError
+- 顺序：`renderExpiry` 的结束标记（`// checkMissingIds ...` 那行）是 **R30 补丁插进去的**，
+  所以删除必须排在 R30 **之后**，否则结束标记命中 0 次
+- 用整段 60 行当精确锚点会失配（空格/换行差异），要按「起止两行标记」删
+
+## [ ] B. 修 7 个红着的测试（全部是「测试没跟上代码改动」）
+
+| 测试 | 原因 |
+|---|---|
+| `TestExpiryRowShowsNickname` | 测的是 A 里已删的 `renderExpiry` → 跟 A 一起删 |
+| `TestModelRowShowsMaxTag` | 缺依赖：`mdCaps`→`billAliasOf`→`BILL_MODEL_ALIAS`、`mdRowHtml`→`priceCell`→`costCell` |
+| `TestModelFilterPure` | 缺依赖：同上 |
+| `TestUsageTokenUnits` | 缺依赖：`usRow`→`usCostCell` |
+| `TestUSDCreditDisplay` | 缺依赖：同上 |
+| `TestAppJSIdsExistInHTML` | 扫 `$('id')` 太严：`sCheckin`/`sSchedule` 有 `if ($('x'))` 判空保护，运行时不报错，但测试不看上下文 |
+| `TestSnapshotWindowAndTotals` | **不用修** —— 断言 `31/11/42`（含失败请求），我们改成 `11/6/17`（只算成功请求）。这是 R3x 补丁的预期效果，那个断言测的正是补丁要改的东西 |
+
+**根因**：`extractJSFunc` 只按名字抠**一个**函数出来喂 node，被测函数调了别的本地函数就
+`ReferenceError`。这些调用是分批加的，每次加都没同步补测试的提取列表。
+
+**建议做法**：给 `frontend_chart_test.go` 加一个 `extractJSWithDeps`，递归带上被调用的
+函数/常量（**只跟调用形态 `X(`**，跟全部标识符会把整个 app.js 带上 → node 报
+`argument list too long`，我踩过）。
+
+**验证**：`cd /tmp/pvXX && go test ./internal/panel/ ./internal/usage/`
+（panel 应该全绿；usage 的 `TestSnapshotWindowAndTotals` 保持红，那是预期的）
+
+---
+
+## 额度资源（不是 bug，但要知道）
+
+**2026-12-05 18:20 实测**：
+
+```
+10 个可用号，剩余额度合计约 ¥205
+今天一天已花约 ¥200
+```
+
+按今天的速度，**约 1 天后可用号会明显变少**。
+
+额度用完的号会被自动禁用（AGENTS.md 第 23 条，R44 + R45 双判据），不会把请求打到废号上，
+但可用号数量会掉。**要么加新号，要么接受** —— 这是资源问题，不是代码问题。
 
 ---
 
@@ -18,20 +87,6 @@
 
 原 fallback 分支（`a.credits` / `a.credits_total`）已改为显示 `—`，
 并通过 `scripts/billing-guard.sh` 第 2 条守卫固化（守卫查运行中的面板代码，不只查源码）。
-
----
-
-## [ ] 2. `renderExpiry()` 是死代码，可删（低优先级）
-
-**现状**：`internal/panel/app.js` 里 `renderExpiry` 函数还在（积分到期提醒，约 40 行），
-但它要操作的 `expBody` 元素已被今天的补丁删掉，函数入口 `if (!tb) return;` 直接短路。
-
-**影响**：不渲染、不影响功能、不显示积分。只是占 40 行死代码。
-
-**为什么留着**：删除要改 `scripts/build-patched.sh` → 重编 → **重启网关（中断服务）**。
-不值得为一个不影响功能的问题单独重启。
-
-**下次重编时顺手删**（R6a 已经把表格块删了，把函数一起删掉即可）。
 
 ---
 
@@ -54,7 +109,7 @@ bash scripts/credits-status.sh 11125    # 单号
 **为什么不上面板**：积分和元是两本账，同一张卡片里混显示会让人误读成钱。
 `billing-guard.sh` 第 2 条守的就是这条边界。
 
-**2026-12-05 实测**：20 号合计 9895 分 ≈ 790 次 375K-token 大请求。
+**2026-12-05 实测**：20 号合计 9895 分。
 
 ---
 
@@ -62,11 +117,6 @@ bash scripts/credits-status.sh 11125    # 单号
 
 - **自动对账**：已验证不可行（`docs/12-billing.md` 有完整论证，别再试）。
   客户端的 IDE 会话接口只返回 IDE 客户端流量，网关流量查不到。
-
-
----
-
-## 外部依赖 · 做不了
 
 ### [ ] 1. OpenAPI 凭据（需要企业管理员权限）
 
@@ -128,6 +178,9 @@ bash scripts/credits-status.sh 11125    # 单号
 - [x] 守卫盲区 `patchScriptSha256`（新增 9b）
 - [x] 锁说谎（`--write` 写出自相矛盾的锁 → 加 `binaryStale`）
 - [x] 补丁标签正则被正文骗
+- [x] **4220 被误判成上游故障 → 死循环**（R45：加 `ErrQuotaExhausted` 立即禁用）
+- [x] **R45 误禁还有额度的号**（R45c：4220 必须叠加台账金额判据，实测 11130 剩 ¥1.64 被误禁）
+- [x] 视觉输入实测（`scripts/probe-vision.py`：44 个标称支持，42 个真能看图）
 
 ### 2026-12-04
 
@@ -156,3 +209,4 @@ bash scripts/credits-status.sh 11125    # 单号
 **这条是 2026-12-05 加的**：今天三次错误结论都是因为没守住这条 ——
 「TRAE 是半成品」「需要服务端配置」「全世界没人能解决」，
 全部是我自己编的推测，而真实原因在自己代码里。
+
