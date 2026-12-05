@@ -3091,6 +3091,21 @@ PYEOF
 }
 
 # ---------------------------------------------------------------- 主流程 ----
+# 构建目标。默认 linux（当前部署形态）；--windows 只编译不替换不重启。
+#
+# 为什么要有 windows 目标（2026-12-06 根因分析）：
+#   网关原本只能跑在 WSL 里（上游只发 linux 二进制），而客户端在 Windows ——
+#   跨了 WSL 边界就必须依赖 wslrelay 的端口转发，而 wslrelay 在网关/中继重启后
+#   会把转发卡死（无配置入口，只能 wsl --shutdown）。2026-12-05 一天断了四次，
+#   7865 那层中继就是为它打的补丁，治标不治本。
+#
+#   源码是纯 Go（无 cgo、无 linux 特定 syscall），交叉编译 Windows 版已验证可用：
+#   加载账号 / 真实调用 TRAE / 台账 / R45 全部正常。跑在 Windows 上就没有 WSL、
+#   没有 wslrelay、没有端口转发、没有 7865。
+#
+#   **--windows 不碰线上**：只产出 app/tw2api.exe，不替换、不 pkill、不重启。
+#   部署是单独的动作（scripts/win/switch.ps1），要显式执行。
+TARGET="linux"
 case "${1:-}" in
   --verify)
     verify_only "${2:-}"
@@ -3103,6 +3118,9 @@ case "${1:-}" in
     apply_patches "$TMP"
     rm -rf "$TMP"
     exit 0
+    ;;
+  --windows)
+    TARGET="windows"
     ;;
 esac
 
@@ -3130,6 +3148,54 @@ say "commit: $(git -C "$TMP/src" rev-parse --short HEAD)"
 
 say "应用补丁"
 apply_patches "$TMP/src"
+
+# ── Windows 目标：只编译，不替换、不 pkill、不重启 ────────────────────
+#
+# 这是个「产出物」而不是「部署」：结果放 app/tw2api.exe，运营决定何时切。
+# 与 linux 分支的区别只有三点：GOOS=windows、winconsole 子系统（双击弹窗时别一闪而过）、
+# 跳过所有会动线上进程的步骤。
+#
+# windowsgui vs windows：网关是个后台服务，用 `-H windowsgui` 会让它没有控制台窗口，
+# 但也拿不到 stdout —— 日志要靠 `>> log 2>&1` 重定向，而 GUI 子系统下重定向仍有效。
+# 这里保持默认 console 子系统：由 PowerShell 的 Start-Process 起在后台，
+# 不闪窗且日志正常（scripts/win/start.ps1 用 -WindowStyle Hidden）。
+if [ "$TARGET" = "windows" ]; then
+  say "编译 Windows 版（GOOS=windows GOARCH=amd64，不部署）"
+  mkdir -p app
+  # 直接输出正式名 app/tw2api.exe —— 它和 Linux 版 app/tw2api 文件名不同、不冲突，
+  # 不像 linux 构建那样需要「.new 再 mv」的原子替换（因为 Windows 版是并存产物）。
+  # 但如果 Windows 版**正在跑**，exe 被占用写不进去 —— 先检测并给出可执行的下一步，
+  # 而不是让 go build 抛一个 "text file busy" 让人猜。
+  if [ -f app/tw2api.exe ] && (pgrep -f "tw2api.exe" >/dev/null 2>&1); then
+    die "app/tw2api.exe 正在运行，无法覆盖。先停它：powershell -File scripts/win/stop.ps1"
+  fi
+  ( cd "$TMP/src" && GOTOOLCHAIN=local GOPATH="$TMP/gopath" \
+      CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+      "$GO_BIN" build -trimpath -ldflags="-s -w" -o "$OLDPWD/app/tw2api.exe" ./cmd/server )
+  say "产物: $(ls -lh app/tw2api.exe | awk '{print $5}')"
+
+  say "校验：补丁确实编进去了"
+  grep -q "PTErr" "$TMP/src/internal/usage/usage.go" && say "源码含 PTErr ✓"
+  grep -q "EstimateYuan" "$TMP/src/internal/usage/pricing.go" && say "源码含 EstimateYuan ✓"
+  grep -q "credits_yuan" "$TMP/src/internal/panel/app.js" && say "app.js 含 credits_yuan ✓"
+  grep -q "quota_exhausted" "$TMP/src/internal/upstream/client.go" && say "源码含 R45 ✓"
+
+  say "校验：确实是 Windows PE"
+  # file(1) 在 WSL 里可用；没有就退化成读魔数（MZ = 0x4D5A）
+  if command -v file >/dev/null 2>&1; then
+    file app/tw2api.exe | grep -q "PE32+" \
+      && say "PE32+ 可执行 ✓" \
+      || die "不是 Windows PE，编译目标没生效"
+  else
+    [ "$(head -c2 app/tw2api.exe | od -An -tx1 | tr -d ' ')" = "4d5a" ] \
+      && say "MZ 魔数正确 ✓" || die "缺 MZ 魔数，不是 Windows PE"
+  fi
+
+  say "完成（**未部署**）。切换步骤见 docs/14-windows-native.md："
+  say "  1) 先在测试端口验证: scripts/win/start.ps1 -Port 7867 -TestMode"
+  say "  2) 确认无误后: scripts/win/switch.ps1"
+  exit 0
+fi
 
 say "编译"
 mkdir -p app
