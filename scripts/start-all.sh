@@ -40,9 +40,28 @@ alias_pids() {
 }
 
 PORT="${TW2API_PORT:-7864}"
-# 兼容端口：既有客户端（DSH 等）配的都是 7865，不能因为内部改成单端口就让它们连不上。
-# 设 TW2API_ALIAS_PORT=0 可关闭。
-ALIAS_PORT="${TW2API_ALIAS_PORT:-7865}"
+
+# env_get 读 .env 里的单个变量。
+#
+# **不要 source .env**：那会把文件内容当 shell 执行。.env 里只有 KEY=VALUE 和注释时
+# 看似安全，但一个手滑写的反引号/分号就会变成任意命令。本项目 .env 是运维频繁改的文件，
+# 不能给它执行权限。用 grep 精确取一行，宁可麻烦。
+env_get() {
+  [ -f .env ] || return 1
+  grep -E "^$1=" .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'" | tr -d ' '
+}
+
+# 兼容端口 7865：**2026-12-05 起默认关闭**。
+#
+# 原因见 AGENTS.md 第 13 条：它是 port-alias.py 的纯 TCP 中继，链路
+# Windows → wslrelay → port-alias(7865) → 网关(7864)，而 wslrelay 在网关/中继重启后
+# 会把 7865 卡死（Windows 侧超时、WSL 内 200、netstat 堆 CLOSE_WAIT）。
+# 2026-12-05 一天断了三次，7864 直连实测稳定（10/10、平均 859ms），所以去掉这一层。
+#
+# 设 TW2API_ALIAS_PORT=7865（.env 或环境变量）可临时恢复。
+# 环境变量优先于 .env，方便临时覆盖而不改文件。
+TW2API_ALIAS_PORT="${TW2API_ALIAS_PORT:-$(env_get TW2API_ALIAS_PORT || true)}"
+ALIAS_PORT="${TW2API_ALIAS_PORT:-0}"
 MODE="${1:-start}"
 
 # ── 网关日志轮转（P-09，2026-12-05）──────────────────────────────────────
