@@ -558,14 +558,56 @@ sub("internal/server/handler.go", '''	case upstream.ErrServer:
 }''', '''	case upstream.ErrServer:
 		h.cfg.Pool.NoteError(uid)
 	case upstream.ErrQuotaExhausted:
-		// R45：额度用完立即禁用，不冷却。额度在这个月内不会自愈（重置周期我们看不到），
-		// 冷却只是把它放回池子再撞一次 4220。禁用可逆：面板「启用」随时恢复。
-		h.cfg.Pool.Disable(uid, "R45 席位额度用完（上游 4220）")
-		log.Printf("R45 额度用完立即禁用 uid=%s model=%s（上游 4220）", uid, model)
+		// R45：4220 立即禁用，不冷却（额度这个月内不会自愈，冷却只是放回池子再撞一次）。
+		//
+		// ⚠ **必须先查台账金额**（R46 修正）：4220 是「**这个模型**的席位额度用完」，
+		// **不等于「这个号没额度了」** —— 额度按模型分配，不同模型各有配额。
+		//
+		// 2026-12-05 18:13 实测事故：`custom_gemini-3` 回 4220，R45 把 11130 禁了，
+		// 而 11130 台账才 ¥38.36、还剩 ¥1.64，随后用 DeepSeek 请求照样 200。
+		// 按号禁是错的，会把还有额度的号误杀。
+		//
+		// 判据改为「4220 **且** 台账累计花费 >= 额度 × 0.98」，与 R44 同一容差口径。
+		if spent := h.ledgerSpent(uid); spent >= h.cfg.SeatQuota*0.98 {
+			h.cfg.Pool.Disable(uid, fmt.Sprintf("R45 席位额度用完（上游 4220，台账 ¥%.2f）", spent))
+			log.Printf("R45 额度用完立即禁用 uid=%s model=%s（4220 + 台账 ¥%.2f >= ¥%.2f）",
+				uid, model, spent, h.cfg.SeatQuota*0.98)
+		} else {
+			// 模型级配额问题：换号能解，不该罚号（照 ErrPlanLimit 的思路）。
+			log.Printf("R45 4220 但台账未到线 uid=%s model=%s（台账 ¥%.2f < ¥%.2f）→ 不禁号",
+				uid, model, spent, h.cfg.SeatQuota*0.98)
+			h.markPaidOnly("", model, uid)
+		}
 	default:
 		h.cfg.Pool.NoteDegrade(uid)
 	}
-}''', "R45c 额度用完立即禁用")
+}
+
+// ledgerSpent 该账号经过网关的累计花费（元，全历史口径）。
+//
+// 供 noteFailure 判断「额度是不是真用完了」—— 只看 4220 会误禁还有额度的号
+// （2026-12-05 18:13 实测：11130 被 custom_gemini-3 的 4220 误禁，当时还剩 ¥1.64）。
+func (h *Handler) ledgerSpent(uid string) float64 {
+	if h.cfg.Usage == nil {
+		return 0
+	}
+	for _, a := range h.cfg.Usage.Snapshot(0, nil).ByAccount {
+		if a.Key == uid && a.Life != nil {
+			return a.Life.Yuan
+		}
+	}
+	return 0
+}''', "R45c 4220 必须叠加台账金额判据（否则误禁还有额度的号）")
+
+# R45c2：Handler.Config 补 SeatQuota —— noteFailure 要用它判断「4220 是号没额度，
+# 还是这个模型的配额用完」。R44 只加到了 Scheduler.Config，这里漏了。
+sub("internal/server/handler.go", '''	Usage       *usage.Recorder // 可选，逐请求用量台账（按 账号×模型×时间片 分桶）''',
+    '''	Usage       *usage.Recorder // 可选，逐请求用量台账（按 账号×模型×时间片 分桶）
+	// SeatQuota R45c：席位基础会话额度（元/席/月）。0 = 不按金额判据禁号。
+	SeatQuota float64''', "R45c2 Handler.Config 补 SeatQuota")
+
+sub("cmd/server/main.go", '''		Usage:             rec,''', '''		Usage:             rec,
+		SeatQuota:         40, // R45c：与 Scheduler 同一口径（官方套餐表 40 元/席/月）''', "R45c3 main.go 给 Handler 传 SeatQuota")
 
 # R45 回归测试：写进源码树，编译时一起跑（`go test ./...`），防止以后有人
 # 改分类表时把 4220 又漏回 default 分支。
