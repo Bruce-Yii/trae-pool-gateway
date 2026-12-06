@@ -187,6 +187,16 @@ case "$MODE" in
     status
     exit 0
     ;;
+  --stop)
+    # 2026-12-06 补：switch.ps1 / rollback.ps1 需要「只停不启」。
+    # 之前只有 --restart（停+启）和 --status，而 stop_all() 早就存在，
+    # 只是没暴露成参数 —— switch.ps1 照着文档调 --stop 时直接 exit 2，
+    # 切换在「停 WSL 版」这一步就失败了（服务没受影响，但切换没完成）。
+    echo "== 停止 =="
+    stop_all
+    echo "== 已停止 =="
+    exit 0
+    ;;
   --restart)
     echo "== 停止 =="
     stop_all
@@ -194,7 +204,7 @@ case "$MODE" in
   start|"")
     ;;
   *)
-    echo "用法：$0 [--restart|--status]" >&2
+    echo "用法：$0 [--restart|--status|--stop]" >&2
     exit 2
     ;;
 esac

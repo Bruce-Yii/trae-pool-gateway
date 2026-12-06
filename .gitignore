@@ -33,3 +33,10 @@ auths.bak-*/
 auths.*.bak/
 scripts/failed.txt
 scripts/login-state.json
+
+# 切换/迁移前的手工备份（同样明文含 api_key）。
+# 2026-12-06 部署 Windows 版时 switch.ps1 留了 config.json.pre-win-<时间戳>，
+# 上面只忽略了 .bak-* → 这个文件在 `git status` 里现形了。
+# 统一忽略 config.json 的所有派生副本，只保留 .example。
+config/config.json.pre-*
+config/config.json.pre-win-*

@@ -1,7 +1,36 @@
 # Windows 原生版（根治 WSL 端口转发问题）
 
-> **状态：已构建并验证，但未部署。** 线上仍跑 WSL 版。
-> 切换命令是 `scripts/win/switch.ps1`，随时可回滚（`rollback.ps1`）。
+> **状态：✅ 已部署（2026-12-06 10:27）。**
+> 线上跑的是 `app/tw2api.exe`（Windows 原生，PID 12016），WSL 版已停。
+> 回滚命令：`.\scripts\win\rollback.ps1`
+
+## 部署记录（2026-12-06 10:27）
+
+```
+切换耗时     13 秒（10:27:38 → 10:27:51）
+WSL 版       已停（网关 + 快照 + 看门狗 + 7865 中继全部下线）
+Windows 版   PID 12016，监听 127.0.0.1:7864
+号池数据     完整（40 个号 / 959 个用量桶，与切换前一致）
+验收         4/4 模型调用 200（871~2253ms）
+看门狗       运行中（PID 5960）
+开机自启     VBS 已改成指向 Windows 版
+WSL 残留     无网关进程
+```
+
+### 部署时踩的两个坑
+
+**1. `start-all.sh --stop` 这个参数不存在**
+
+`stop_all()` 函数早就存在，但 `case` 里只有 `--status` / `--restart`，
+`switch.ps1` 照着文档调 `--stop` 直接 exit 2，切换在「停 WSL 版」这步失败。
+已补上 `--stop` 分支。**服务没受影响**（失败发生在停之前）。
+
+**2. Windows 版日志文件名和 WSL 版不一致**
+
+首次部署写成 `data\tw2api-win.out.log`，而 `reconcile.py` / `credits-status.sh` /
+面板日志视图都读 `data\tw2api.log` —— 新日志和 7MB 历史日志分裂，按旧名字读的脚本
+从此看不到新请求。已改成直接复用 `tw2api.log`（追加），并把轮转逻辑（>50MB，留 5 份）
+从 `start-all.sh` 搬到 `start.ps1`。
 
 ## 一、为什么要这个
 

@@ -106,8 +106,28 @@ if ($TestMode) {
 
 $LogDir = Join-Path $WorkDir "data"
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-$OutLog = Join-Path $LogDir "tw2api-win.out.log"
-$ErrLog = Join-Path $LogDir "tw2api-win.err.log"
+
+# 日志**沿用 WSL 版的文件名 data\tw2api.log**，不要另起一个名字。
+#
+# 原因：`scripts/reconcile.py` / `credits-status.sh` / 面板的日志视图都读这个文件。
+# 2026-12-06 首次部署时用了 `tw2api-win.out.log`，结果新日志和 7MB 历史日志分裂，
+# 按旧名字读的脚本从此看不到新请求 —— 这种「换平台换了个文件名」的坑，
+# 排查时会浪费一整轮才发现。
+$OutLog = Join-Path $LogDir "tw2api.log"
+$ErrLog = Join-Path $LogDir "tw2api-win.err.log"   # 只留极端情况（进程级崩溃）
+
+# 日志轮转（照 start-all.sh 的规则：> 50MB 轮转，保留 5 份）。
+# WSL 版靠 start-all.sh 做这件事；Windows 版没有那个脚本了，逻辑搬到这里。
+$MaxLogBytes = 50MB
+$KeepLogs = 5
+if ((Test-Path $OutLog) -and (Get-Item $OutLog).Length -gt $MaxLogBytes) {
+  for ($i = $KeepLogs - 1; $i -ge 1; $i--) {
+    $old = "$OutLog.$i"
+    if (Test-Path $old) { Move-Item $old "$OutLog.$($i + 1)" -Force }
+  }
+  Move-Item $OutLog "$OutLog.1" -Force
+  Say "日志已轮转（旧文件 > 50MB）"
+}
 
 Say "启动 $Exe"
 
