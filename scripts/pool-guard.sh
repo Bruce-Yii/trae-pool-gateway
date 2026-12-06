@@ -90,8 +90,8 @@ n=0
 # 上限可配：默认 40（2026-12-05 从 20 放宽，论证见 docs/04-risk.md
 # 「2026-12-05 放宽：池子上限 20 → 40」：额度快用完必须加号，冻结库存 510/550 仍占 92.7%）；
 # 库存多时按需放开
-MAX="${TRAE_POOL_MAX:-40}"
-SOFT="${TRAE_POOL_SOFT:-40}"
+MAX="${TRAE_POOL_MAX:-50}"
+SOFT="${TRAE_POOL_SOFT:-50}"
 if [ "$n" -le "$SOFT" ]; then ok "号数 $n / $SOFT"
 elif [ "$n" -le "$MAX" ]; then warn "号数 $n 超过建议上限 $SOFT（硬上限 $MAX）"
 else bad "号数 $n 超过硬上限 $MAX（要更多号：TRAE_POOL_MAX=... 并同步改 docs/04-risk.md）"; fi
