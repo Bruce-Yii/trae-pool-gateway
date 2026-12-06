@@ -670,6 +670,180 @@ func TestR45String(t *testing.T) {
 }
 ''')
 
+# ── R48 模型 × 时间 的交叉用量（用户 2026-12-06：要在面板上看单模型的计费）
+#
+# ## 为什么需要
+#
+# 面板「用量」页原来只有两个维度，**各缺一半**：
+#   - `by_model[]`  每模型汇总，**没有时间维度**（看不到趋势）
+#   - `series[]`    时间序列，**没有模型维度**（所有模型加总）
+#
+# 用户要「具体看单个模型的计费情况、花费情况」，这两个都给不了。
+# 实测 `/panel/api/usage` 的 `buckets` 字段只是个计数（Int），不是桶数组 ——
+# 所以前端也拿不到原始桶去自己切。数据在后端有，只是没暴露。
+#
+# ## 修法
+#
+# 在聚合循环里顺手多攒一层 `model → scope → aggAcc`，产出 `series_by_model`。
+# 不新增上游请求、不改现有字段，只是多一个输出。
+#
+# 前端用它画「选一个模型 → 看它各小时/各天的金额曲线」。
+sub("internal/usage/usage.go", '''	Series    []Point    `json:"series"`
+	Buckets   int        `json:"buckets"`''', '''	Series    []Point    `json:"series"`
+	// SeriesByModel R48：模型 × 时间 的交叉序列。
+	//
+	// 原来的两个维度各缺一半：ByModel 没时间（看不出趋势）、Series 没模型（所有模型加总）。
+	// 用户 2026-12-06 要「在面板上具体看单个模型的计费/花费情况」，两个都给不了。
+	//
+	// 形态：`{ "<model>": [ {t, scope, ...agg}, ... ] }`，时间升序。
+	// 前端据此画「选中模型 → 各小时/各天的金额曲线」。
+	SeriesByModel map[string][]Point `json:"series_by_model,omitempty"`
+	Buckets   int        `json:"buckets"`''', "R48a Snapshot 增加 SeriesByModel 字段")
+
+sub("internal/usage/usage.go", '''		if strings.HasPrefix(b.Scope, "h:") {
+			scope := strings.TrimPrefix(b.Scope, "h:")
+			if hourSeries[scope] == nil {
+				hourSeries[scope] = &aggAcc{}
+			}
+			hourSeries[scope].add(b)
+		} else {
+			scope := strings.TrimPrefix(b.Scope, "d:")
+			if daySeries[scope] == nil {
+				daySeries[scope] = &aggAcc{}
+			}
+			daySeries[scope].add(b)
+		}
+	}''', '''		// R48：模型 × 时间 的交叉。scope 用带前缀的原文（h:/d:），
+		// 这样前端能区分「这一格是小时还是日」，与 series 的 scope 字段同义。
+		if modelSeries[b.Model] == nil {
+			modelSeries[b.Model] = map[string]*aggAcc{}
+		}
+		if modelSeries[b.Model][b.Scope] == nil {
+			modelSeries[b.Model][b.Scope] = &aggAcc{}
+		}
+		modelSeries[b.Model][b.Scope].add(b)
+
+		if strings.HasPrefix(b.Scope, "h:") {
+			scope := strings.TrimPrefix(b.Scope, "h:")
+			if hourSeries[scope] == nil {
+				hourSeries[scope] = &aggAcc{}
+			}
+			hourSeries[scope].add(b)
+		} else {
+			scope := strings.TrimPrefix(b.Scope, "d:")
+			if daySeries[scope] == nil {
+				daySeries[scope] = &aggAcc{}
+			}
+			daySeries[scope].add(b)
+		}
+	}''', "R48b 聚合循环里攒模型×时间")
+
+sub("internal/usage/usage.go", '''	if r.path != "" {
+		if fi, err := os.Stat(r.path); err == nil {
+			snap.FileBytes = fi.Size()
+		}
+	}''', '''	// R48：把 modelSeries 转成对外结构（时间升序，scope 标注 hour/day）。
+	if len(modelSeries) > 0 {
+		snap.SeriesByModel = make(map[string][]Point, len(modelSeries))
+		for model, scopes := range modelSeries {
+			keys := make([]string, 0, len(scopes))
+			for k := range scopes {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			pts := make([]Point, 0, len(keys))
+			for _, k := range keys {
+				kind := "day"
+				if strings.HasPrefix(k, "h:") {
+					kind = "hour"
+				}
+				pts = append(pts, Point{
+					T:     strings.TrimPrefix(strings.TrimPrefix(k, "h:"), "d:"),
+					Scope: kind,
+					Agg:   scopes[k].finish(),
+				})
+			}
+			snap.SeriesByModel[model] = pts
+		}
+	}
+
+	if r.path != "" {
+		if fi, err := os.Stat(r.path); err == nil {
+			snap.FileBytes = fi.Size()
+		}
+	}''', "R48c 组装 SeriesByModel 输出")
+
+sub("internal/usage/usage.go", '''	hourSeries := map[string]*aggAcc{}
+	daySeries := map[string]*aggAcc{}''', '''	hourSeries := map[string]*aggAcc{}
+	daySeries := map[string]*aggAcc{}
+	// R48：model → scope → aggAcc（scope 带 h:/d: 前缀，用于模型×时间交叉序列）
+	modelSeries := map[string]map[string]*aggAcc{}''', "R48d 声明 modelSeries")
+
+# ── R48e/f/g 前端：按小时表加模型筛选（用户 2026-12-06：要在面板上看单模型计费）
+#
+# 后端 R48a~d 给了 `series_by_model`（模型 × 时间）。这里把它接进「按小时」区块：
+# 加一个模型下拉，选中后表格与图表都换成该模型的序列。
+#
+# 「全部模型」= 原来的 `series`（所有模型加总），保持默认行为不变。
+sub("internal/panel/index.html", '''        <header><h3>按小时</h3><span class="grow"></span><span class="note" id="usSeriesNote"></span></header>''',
+    '''        <header><h3>按小时</h3>
+          <!-- R48：模型筛选。默认「全部模型」= 所有模型加总（与原来一致）。
+               选中某个模型后，下面的表和上面的时序图都换成该模型的序列。 -->
+          <label class="sel-note">模型
+            <select id="usModel"><option value="">全部模型</option></select>
+          </label>
+          <span class="grow"></span><span class="note" id="usSeriesNote"></span></header>''',
+    "R48e 用量页加模型筛选下拉")
+
+sub("internal/panel/app.js", '''  renderUsageDim();
+
+  // 按小时：同一份 series（窗口与卡片一致），列口径与 WB 的「按小时」一致（TRAE 无逐请求积分）。
+  const series = usageData.series || [];''', '''  renderUsageDim();
+
+  // R48：模型下拉的选项跟着 by_model 走（按花费降序，只列有调用的）。
+  // 保留当前选中项：轮询刷新后选项重建，不能把用户的选择重置掉。
+  const sel = $('usModel');
+  if (sel) {
+    const prev = usModel;
+    const models = (usageData.by_model || [])
+      .filter(x => Number(x.requests || 0) > 0)
+      .sort((a, b) => Number(b.credits_yuan || 0) - Number(a.credits_yuan || 0));
+    sel.innerHTML = '<option value="">全部模型</option>' + models.map(x =>
+      '<option value="' + esc(x.key) + '">' + esc(x.key) + ' · ' + fmtYuan(x.credits_yuan) + '</option>'
+    ).join('');
+    // 该模型在这个窗口里已经没调用了（窗口切换后可能发生）→ 退回全部模型
+    const still = models.some(x => x.key === prev);
+    usModel = still ? prev : '';
+    sel.value = usModel;
+  }
+
+  // R48：选中模型时用 series_by_model[模型]，否则用全局 series。
+  // 后端给的是 {模型: [Point...]}，时间已升序。
+  const modelSeries = usModel && usageData.series_by_model
+    ? (usageData.series_by_model[usModel] || [])
+    : null;
+  const series = modelSeries || usageData.series || [];''', "R48f renderUsage 接入模型筛选")
+
+sub("internal/panel/app.js", '''let usDim = 'account', usSort = 'total', usageData = null;''',
+    '''let usDim = 'account', usSort = 'total', usageData = null;
+let usModel = ''; // R48：选中的模型（空 = 全部模型）''', "R48g 声明 usModel 状态")
+
+sub("internal/panel/app.js", '''  renderUsageChart(series);
+}''', '''  renderUsageChart(series);
+  // R48：图表说明要带上「哪个模型」，否则用户以为看的是全部
+  if ($('usChartNote') && usModel) {
+    $('usChartNote').textContent = '仅 ' + usModel + ' · 堆叠柱：输入 + 输出，共 ' + series.length + ' 个时间片';
+  }
+}''', "R48h 图表标注当前模型")
+
+sub("internal/panel/app.js", '''  $('usSort').onchange = () => { usSort = $('usSort').value; renderUsageDim(); };''',
+    '''  $('usSort').onchange = () => { usSort = $('usSort').value; renderUsageDim(); };
+  // R48：换模型 → 整页重渲染（卡片/图表/按小时表都跟着换）。
+  // 用 renderUsage 而不是 renderUsageDim：图表和按小时表也在同一个渲染函数里。
+  const usModelSel = $('usModel');
+  if (usModelSel) usModelSel.onchange = () => { usModel = usModelSel.value; renderUsage(usageData); };''',
+    "R48i 绑定模型下拉事件")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
