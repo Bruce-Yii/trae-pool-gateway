@@ -25,12 +25,9 @@
 ## 二、号池
 
 ```
-文件数      50（auths/*.json）  ← 前 50 表已全部导入（2026-12-07 00:57 完成）
-编号范围    11125 ~ 11174
-可用        20 个
-禁用        30 个（额度用完被 R44/R45 自动禁用）
-剩余额度    ¥512
-上限        50（pool-guard.sh / healthcheck.sh 已同步）
+文件数      50（auths/*.json）
+编号范围    11125 ~ 11174（前 50 表序号 1-50 全部入池）
+上限        50（pool-guard.sh / healthcheck.sh 已同步，已满）
 ```
 
 **账号来源**：`D:\12412\Documents\TRAE 账号前50-已领取.csv`（用户 2026-12-06 明确指定）。
@@ -41,6 +38,19 @@
 
 **后续要加号只能从 550 表捞**（`TRAE 账号领取表 - Sheet1.csv`，500 个库存），
 届时需要重新论证池子上限（当前 50 已满）。
+
+> **可用号数 / 剩余额度不在这里写死** —— 它们每分钟都在变（额度消耗、额度用完自动禁用）。
+> 要看实时值：
+>
+> ```powershell
+> # 号池概况 + 剩余额度
+> $k = (Get-Content config\config.json -Raw | ConvertFrom-Json).api_key
+> (Invoke-WebRequest "http://127.0.0.1:7864/panel/api/overview" -Headers @{Authorization="Bearer $k"}).Content
+> ```
+>
+> 或者直接开面板 `http://127.0.0.1:7864/panel/`，或者 `bash scripts/credits-status.sh` 看积分。
+>
+> **快照（2026-12-07 02:05，仅供参考）**：可用 20 / 禁用 30 / 剩余 ¥486。
 
 ## 三、已知的运行期事实
 
