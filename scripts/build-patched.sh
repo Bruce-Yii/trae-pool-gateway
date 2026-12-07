@@ -844,6 +844,39 @@ sub("internal/panel/app.js", '''  $('usSort').onchange = () => { usSort = $('usS
   if (usModelSel) usModelSel.onchange = () => { usModel = usModelSel.value; renderUsage(usageData); };''',
     "R48i 绑定模型下拉事件")
 
+# ── R49 用量页去掉「数据自 X」——它和窗口标签放一起会读成矛盾
+#
+# 用户 2026-12-07 原话：
+#   「网关里面显示了一串数字，就是那个主页。近 72 小时 · 1,289 个分桶 ·
+#    数据自 2026-11-07 11 · 文件 279.2 KB。我感觉这个日期很怪异呀，你把这个给删了。」
+#
+# ## 为什么「怪异」不是错觉
+#
+# 后端 `since` 是**全库最早分桶**（注释写着「不受窗口影响，表示记录自何时开始」），
+# 而同一行前面是**窗口标签**（近 72 小时）。两个口径拼在一起：
+#
+#   近 72 小时 · 1,289 个分桶 · 数据自 2026-11-07 11
+#   └─ 窗口起点实际是 12-04 ─┘        └─ 全库起点 11-07 ─┘
+#
+# 读者会以为「近 72 小时的数据从 11-07 开始」—— 那是不可能的事。
+#
+# ## 为什么删而不是改文案
+#
+# 改文案也能消歧（比如「台账最早记录自 …」），但这个信息对日常运维没用：
+# 想知道数据范围，看时序图的第一根柱子即可。多一行容易读错的字，不如没有。
+#
+# `since` 字段本身**保留在 API 里**（别的消费者可能用），只是前端不再展示。
+sub("internal/panel/app.js", '''  const note = win + ' · ' + fmtNum(usageData.buckets) + ' 个分桶' +
+    (usageData.since ? ' · 数据自 ' + String(usageData.since).replace('T', ' ') : '') +
+    (usageData.file_bytes ? ' · 文件 ' + (usageData.file_bytes / 1024).toFixed(1) + ' KB' : '');''',
+    '''  // R49：不显示 usageData.since。
+  // 它是**全库最早分桶**（后端注释：不受窗口影响），而 win 是**窗口标签** ——
+  // 两个口径拼一行会读成「近 72 小时的数据从 11-07 开始」，自相矛盾。
+  // 这个信息对运维没用（看时序图第一根柱子即可），删掉比改文案干净。
+  const note = win + ' · ' + fmtNum(usageData.buckets) + ' 个分桶' +
+    (usageData.file_bytes ? ' · 文件 ' + (usageData.file_bytes / 1024).toFixed(1) + ' KB' : '');''',
+    "R49 用量页去掉「数据自 X」（和窗口标签口径冲突）")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
