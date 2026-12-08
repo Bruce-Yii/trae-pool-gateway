@@ -74,9 +74,23 @@ while ($true) {
     Log "连续失败 $fails/$FailThreshold"
     if ($fails -ge $FailThreshold) {
       Log "超过阈值，重启网关"
-      # 只重启网关本身，不碰数据、不碰别的进程
-      & (Join-Path $PSScriptRoot "stop.ps1") *> $null
-      & (Join-Path $PSScriptRoot "start.ps1") *>> $LogFile
+      # 只重启网关本身，不碰数据、不碰别的进程。
+      #
+      # **必须走 cmd 重定向，不能直接 `& start.ps1`**。
+      #
+      # 2026-12-08 事故：看门狗日志停在 2026-12-06 11:44「超过阈值，重启网关」，
+      # 之后再无记录 —— 它卡死在那次 start.ps1 调用里，整整两天没监控。
+      # 结果 2026-12-08 10:04 网关被杀（用户重启 DSH 时带走）时无人拉起，
+      # 服务中断近 5 分钟才被用户发现。
+      #
+      # 根因：start.ps1 里启动网关用 `cmd /c start /b`，但**如果调用方的 stdout
+      # 是管道/重定向文件，子进程会继承那个句柄**，start.ps1 的「等 healthz」
+      # 循环之后仍然等不到 EOF，调用方（看门狗）就一直挂着。
+      #
+      # 修法同 switch.ps1：把 start.ps1 的输出重定向到文件，断开继承。
+      $startLog = Join-Path $Root "data\watchdog-restart.log"
+      cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\start.ps1`" > `"$startLog`" 2>&1"
+      Log "重启完成（退出码 $LASTEXITCODE，日志 data\watchdog-restart.log）"
       $fails = 0
     }
   }

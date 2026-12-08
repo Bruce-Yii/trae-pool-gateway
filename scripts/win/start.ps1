@@ -131,25 +131,52 @@ if ((Test-Path $OutLog) -and (Get-Item $OutLog).Length -gt $MaxLogBytes) {
 
 Say "启动 $Exe"
 
-# **不能用 Start-Process -RedirectStandardOutput**。
+# **用 WMI 创建进程，不要用 Start-Process / cmd start /b**。
 #
-# 实测（2026-12-06）：`Start-Process -RedirectStandardOutput` 在 `powershell -File`
-# 调用下会让**调用方一直等到子进程退出** —— switch.ps1 调到这一步就卡死，
-# 表现成「切换脚本挂起」，而网关其实已经正常启动了。
+# 2026-12-08 事故：用户重启 DSH，网关和看门狗一起没了，服务中断 5 分钟。
 #
-# 改用 cmd 的 `start /b`：cmd 立刻返回，子进程完全脱离（重定向由 cmd 做）。
-# 父进程是谁不重要，靠 healthz 判断成败。
-$cmdLine = '/c start /b "" "' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1'
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = "cmd.exe"
-$psi.Arguments = $cmdLine
-$psi.WorkingDirectory = $WorkDir
-$psi.WindowStyle = "Hidden"
-$psi.CreateNoWindow = $true
-$psi.UseShellExecute = $false
-[System.Diagnostics.Process]::Start($psi) | Out-Null
+# 根因：用 DSH 的 shell 工具启动的进程会继承 DSH 的 **Windows Job Object**。
+# Job Object 可以设「关闭时杀掉所有成员」，DSH 重启 = 关闭那个 Job = 网关照杀，
+# **哪怕它早就不是 DSH 的子进程**（父进程已退出也没用，Job 成员身份是继承来的）。
+#
+# WMI 的 Win32_Process.Create 由 WmiPrvSE.exe 创建进程，**不继承调用者的 Job**，
+# 所以 DSH 重启带不走它。这是不需要管理员权限的脱离方式（计划任务需要提权，实测
+# `schtasks /Create` 报 Access is denied）。
+#
+# 日志重定向仍由 cmd 做：WMI 创建的是 cmd.exe，`>>` 在 cmd 里生效。
+$logDirForCmd = $LogDir -replace '\\', '\'
+$cmdLine = 'cmd.exe /c ""' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1"'
 
-# 等 healthz 就绪（不要只 sleep 固定秒数：加载 40 个账号要 2-3 秒，机器慢时更久）
+$created = $false
+$newPid = 0
+try {
+  $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine       = $cmdLine
+    CurrentDirectory  = $WorkDir
+  } -ErrorAction Stop
+  if ($res.ReturnValue -eq 0) {
+    $newPid = [int]$res.ProcessId
+    $created = $true
+    Say "已通过 WMI 创建（cmd PID $newPid，不受 DSH 重启影响）"
+  } else {
+    Say "WMI 创建失败（ReturnValue=$($res.ReturnValue)），退回 cmd start /b"
+  }
+} catch {
+  Say "WMI 创建异常（$($_.Exception.Message.Substring(0,[Math]::Min(60,$_.Exception.Message.Length)))），退回 cmd start /b"
+}
+
+if (-not $created) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = "cmd.exe"
+  $psi.Arguments = '/c start /b "" "' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1'
+  $psi.WorkingDirectory = $WorkDir
+  $psi.WindowStyle = "Hidden"
+  $psi.CreateNoWindow = $true
+  $psi.UseShellExecute = $false
+  [System.Diagnostics.Process]::Start($psi) | Out-Null
+}
+
+# 等 healthz 就绪（不要只 sleep 固定秒数：加载 60 个账号要 2-3 秒，机器慢时更久）
 $listen = (Get-Content $ConfigPath -Raw | ConvertFrom-Json).listen
 Say "等待 healthz（$listen，最多 ${WaitSeconds}s）"
 $ok = $false
@@ -160,7 +187,6 @@ for ($i = 0; $i -lt $WaitSeconds; $i++) {
     $r = Invoke-WebRequest "http://$listen/healthz" -TimeoutSec 3 -UseBasicParsing
     if ($r.StatusCode -eq 200) { $ok = $true; break }
   } catch { }
-  # 进程不存在了就别再等（配置错、端口占用等会立刻退出）
   if (-not $proc) {
     $proc = Get-Process -Name "tw2api" -ErrorAction SilentlyContinue |
       Where-Object { $_.Path -eq $Exe } | Select-Object -First 1
