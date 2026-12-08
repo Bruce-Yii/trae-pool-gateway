@@ -72,6 +72,38 @@
 根因是 DSH 每次请求带约 40 万 token 上下文。要省钱只能换模型
 （DeepSeek-V4.1-Flash 单价 2/8/0.04，是 M4 的 40%/40%/13%）或减少上下文。
 
+### 响应耗时的真相（2026-12-08 实测）
+
+用户观察到「一轮 45 秒」，另一个会话的分析归因为「网关回落 default_model 导致
+400 + 重试 5 次」。**实测证明那个归因是错的**：
+
+| 模型 | 实测耗时 |
+|---|---|
+| `cn:DeepSeek-V4.1-Flash-1017-max` | 2.7 ~ 3.8 秒（稳定） |
+| `cn:minimax-m4-max` | 2.9 秒 ~ **93 秒**（抖动极大） |
+
+**慢的是 `minimax-m4-max` 本身**（处理 40 万 token 长上下文慢），不是网关失败重试。
+DSH 的请求在日志里全是 200，没有一次 400。
+
+**误判来源**：日志里确实有 `cn:glm-5.2` 的 400，但那些请求的 UA 是
+`PowerShell/7.6.6`（DSH 的 UA 是 `deepseek-harness/...`），是 PowerShell 脚本打的。
+
+### `default_model` 的坑（2026-12-08 已修）
+
+`DefaultModel` **只在请求缺 `model` 字段时**才用（`cmd/server/config.go:37` 注释：
+「请求缺 model 时用它」）。DSH 每次都传 model，所以它不影响 DSH 的耗时。
+
+但原值 `glm-5.2` **不在网关模型表里**（只有 5.3 / 5.4），所以任何不传 model 的客户端
+都会 400 `unknown model "glm-5.2"`。
+
+已改成 `cn:DeepSeek-V4.1-Flash-1017-max`（用户指定的 V4.1，不引入新模型）：
+
+    改前：不传 model → HTTP 400
+    改后：不传 model → HTTP 200  2686ms  ✓
+
+⚠ **`config/config.json` 是 gitignored 的**（含 api_key），所以这个修复不在 git 里。
+换机器/重装时要记得改：把 `default_model` 设成一个**模型表里真实存在**的 id。
+
 ### 自动禁用在生效
 
 ```
@@ -81,7 +113,6 @@ R45（上游 4220 **且** 台账金额到线）—— R45c 修正：4220 单独�
 ```
 
 ### 不再存在的东西
-
 | 项 | 状态 |
 |---|---|
 | 7865 兼容中继 | 已删除（`scripts/port-alias.py` 从仓库移除，备份在 `work/takeover/removed/`） |
