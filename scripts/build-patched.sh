@@ -75,6 +75,25 @@ def sub(rel, old, new, label):
     applied.append("%s: %s" % (rel, label))
 
 
+def sub_all(rel, old, new, label):
+    """替换**所有**出现处；锚点必须至少存在一次。
+
+    什么时候用：同一段文本在文件里出现多次、且**每一处都该改成一样**的
+    （比如同一个错误文案在 chat / responses / messages 三个入口各写一遍）。
+
+    为什么默认还是 sub（单次）：单次替换能在「本该只有一处却出现了两处」时
+    直接失败 —— 那是上游加了新代码的信号，必须人看一眼。只有确认「多处都该改」
+    才用这个，且 label 里要写清有几处。
+    """
+    p, s = read(rel)
+    n = s.count(old)
+    if n == 0:
+        sys.exit("[x] %s 锚点命中 0 次：%s" % (rel, label))
+    s = s.replace(old, new)
+    write(p, s)
+    applied.append("%s: %s（%d 处）" % (rel, label, n))
+
+
 # ─────────────────────── ① usage.go：失败请求不计费 ───────────────────────
 #
 # ── R42/R43 席位额度用完时自动切积分通道（**默认关闭**）
@@ -876,6 +895,69 @@ sub("internal/panel/app.js", '''  const note = win + ' · ' + fmtNum(usageData.b
   const note = win + ' · ' + fmtNum(usageData.buckets) + ' 个分桶' +
     (usageData.file_bytes ? ' · 文件 ' + (usageData.file_bytes / 1024).toFixed(1) + ' KB' : '');''',
     "R49 用量页去掉「数据自 X」（和窗口标签口径冲突）")
+
+# ── R50 请求体上限 8MB → 24MB（用户 2026-12-09：解决 413 死锁）
+#
+# ## 问题
+#
+# yuhua-xinqiao 会话连续三个 turn 全死在同一处：
+#
+#   413 {"code":"request_too_large","message":"request body exceeds 8MB limit"}
+#
+# 它读了 26 张视频截图，图片累积超过 8MB。**压缩也救不了** —— 压缩请求本身
+# 也含那些图片，同样 413，于是死锁（用户说「继续啊」也没用）。
+#
+# ## 为什么这是我们的问题，不是 TRAE 官方的
+#
+# `maxBodyBytes` 是 `misakano7545/traework2api-panel` 自己的入站保护
+# （`internal/server/handler.go:55`），**不是 TRAE 的约束**：
+#
+#   - `build-patched.sh` 里搜不到 maxBodyBytes → 不是我们打的补丁，是上游原有
+#   - 网关发往 TRAE 的请求**没有** body 大小限制（那些 LimitReader 限制的是读响应）
+#   - TRAE 官方文档的错误码表里**没有 413**
+#   - **实测 7MB 请求 TRAE 返回 200** —— 官方能吃大请求
+#
+# ## 为什么改到 24MB
+#
+# DSH 的图片预算是 20MB（`dsh-llm-pi-ai/lib/index.js` 的
+# `DEFAULT_MAX_REQUEST_IMAGE_BYTES = 20 * 1024 * 1024`）。网关上限必须**高于**它，
+# 否则又是「DSH 以为能发、网关拒绝」的错配。
+#
+# 24MB = 20MB 图片预算 + 4MB 余量（JSON 骨架、文本、工具定义）。
+#
+# ## 同时改 4 处错误文案
+#
+# 常量改了但文案还写 8MB 会误导排查（AGENTS.md 第 15 条：改共享代码要横向扫同类）。
+# 4 个入口全改：chat/completions、responses、messages（两处）。
+#
+# ## 顺带：不改 maxJSONBody / maxSSELine
+#
+# 那两个是**读响应**的上限（`upstream/client.go:307`、`solosse.go:262`），
+# 与入站请求无关。动它们会改变解析行为，不是这次要修的东西。
+sub("internal/server/handler.go", '''// maxBodyBytes 请求体大小上限（8MB），超过返回 413。
+const maxBodyBytes = 8 << 20''', '''// maxBodyBytes 请求体大小上限，超过返回 413。
+//
+// R50：8MB → 24MB。原值会卡死「多图长会话」——DSH 的图片预算是 20MB，
+// 而这里只给 8MB，图片累积到 8~20MB 之间时 DSH 认为不用 offload、
+// 网关却直接 413，压缩请求也超限，于是死锁（2026-12-09 yuhua-xinqiao 会话）。
+//
+// 24MB = DSH 的 20MB 图片预算 + 4MB 余量（JSON 骨架 / 文本 / 工具定义）。
+// 这个限制是上游开源项目自己的入站保护，不是 TRAE 的约束 ——
+// 实测 7MB 请求 TRAE 返回 200。
+const maxBodyBytes = 24 << 20''', "R50a 请求体上限 8MB → 24MB")
+
+sub("internal/server/handler.go", '''writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 8MB limit")''',
+    '''writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 24MB limit")''',
+    "R50b chat/completions 错误文案")
+
+sub("internal/server/responses.go", '''writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 8MB limit")''',
+    '''writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 24MB limit")''',
+    "R50c responses 错误文案")
+
+# messages.go 有两处相同文案，用 replace_all
+sub_all("internal/server/messages.go", '''writeAnthropicError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds 8MB limit")''',
+    '''writeAnthropicError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds 24MB limit")''',
+    "R50d messages 错误文案（两处）")
 
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
