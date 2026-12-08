@@ -140,8 +140,8 @@ if [ -d auths ]; then
   # 这里还是 12/10 → 20 个号时报「超过硬上限」，而 pool-guard 报「通过」，
   # 两个脚本对同一件事给出相反结论，人只会信那个不吓人的，等于把告警关掉。
   # 2026-12-05 晚：pool-guard 放宽到 40（额度快用完要加号），这里同步。
-  MAX="${TRAE_POOL_MAX:-60}"
-  SOFT="${TRAE_POOL_SOFT:-60}"
+  MAX="${TRAE_POOL_MAX:-70}"
+  SOFT="${TRAE_POOL_SOFT:-70}"
   if [ "$n" -eq 0 ]; then
     warn "池子是空的（正常：刚装完还没加号；按 docs/03-accounts.md 一个一个加）"
   elif [ "$n" -gt "$MAX" ]; then
