@@ -959,6 +959,168 @@ sub_all("internal/server/messages.go", '''writeAnthropicError(w, http.StatusRequ
     '''writeAnthropicError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds 24MB limit")''',
     "R50d messages 错误文案（两处）")
 
+# ── R51 登记 minimax-m4__max 的截断上限 16000
+#
+# ## 问题（用户 2026-12-09 报告）
+#
+# > 「上游在 16000 上限处把输出截断，却报 finish_reason=stop（不是 length），
+# >  content 和 tool_calls 全空。DSH 看到 stop 就当作「模型说完了」，
+# >  于是这一轮以 completed 结束 —— 对用户就是「死掉了」。」
+#
+# ## 网关本来就有续写机制，但没登记这个模型
+#
+# `internal/upstream/continue.go` 的 `soloCutCaps` 是「按模型实测的单次输出硬上限」
+# 表，只有 `glm-5.3__max: 16000`。**缺 `minimax-m4__max`**，于是 `cutCapFor()`
+# 回落到默认 32000，判定条件 `segTok >= cutCap` 永远不成立 → 不续写 →
+# 上游的假 stop 被原样转发给 DSH。
+#
+# ## 证据：日志自己喊了 10 次
+#
+# 代码里 `handleDone` 有一段专门为这种情况写的探测（continue.go:324-330）：
+# 收尾落在整千 token 边界上就 WARN，提示去扩表。实测日志：
+#
+#   2026/12/08 20:37:57 WARN: [continue] 疑似未登记的截断上限 model=minimax-m4__max
+#                            completion_tokens=16000 finish=stop（若是，请登记到 soloCutCaps）
+#   ... 共 10 次，最后一条 2026/12/09 02:39:44
+#
+# 我用一个「从 1 数到 20000」的请求独立复现：
+#
+#   finish_reason = stop
+#   completion_tokens = 16000   ← 正好整数上限
+#   content 长度 = 23922 字符   ← 有内容，但没写完
+#
+# ## 修法
+#
+# 表里加一行 `minimax-m4__max: 16000`。之后 `cutCapFor()` 返回 16000，
+# 判定 `segTok >= 16000` 成立 → 触发续写（用已输出内容作 assistant 前缀 +
+# 续写指令再发一次，模型从断点无缝接续）→ 客户端看到完整输出。
+#
+# 注意**键必须是出站变体名 `minimax-m4__max`**，不是裸名 `minimax-m4`：
+# 代码注释写明「键是出站变体名」，且 `cutCapFor` 先查 `obj.Model` 再剥 `__` 前缀。
+# 裸名不登记 = 回落默认（这正是当前 bug 的原因）。
+sub("internal/upstream/continue.go", '''var soloCutCaps = map[string]int{
+	"glm-5.3__max": 16000,
+}''', '''var soloCutCaps = map[string]int{
+	"glm-5.3__max": 16000,
+	// R51：2026-12-09 登记。实测 completion_tokens 恰好 16000 且 finish=stop，
+	// 与 glm-5.3__max 同一个硬上限。未登记时 cutCapFor 回落 32000，
+	// 「>= cap」永远不成立 → 不续写 → 假 stop 原样转发给 DSH（用户看到「死掉了」）。
+	// 证据：日志 WARN 出现 10 次（2026-12-08 20:37 ~ 2026-12-09 02:39），
+	// 外加一次独立复现（从 1 数到 20000，completion_tokens=16000 finish=stop）。
+	"minimax-m4__max": 16000,
+}''', "R51 登记 minimax-m4__max 截断上限")
+
+# ── R52 客户端限额 == 该模型 cap 时，视为「能力声明」而非「只要这么多」
+#
+# ## 问题（用户 2026-12-09 报告）
+#
+# > 「上游在 16000 上限处把输出截断，却报 finish_reason=stop（不是 length），
+# >  content 和 tool_calls 全空。DSH 看到 stop 就当作「模型说完了」，
+# >  于是这一轮以 completed 结束 —— 对用户就是「死掉了」。」
+#
+# ## R51 只解决了一半
+#
+# R51 把 `minimax-m4__max: 16000` 登记进 `soloCutCaps`，截断能被**识别**了。
+# 但续写仍不触发 —— 卡在 `canContinue()` 的这一条：
+#
+#   case r.limitTok >= 0 && (r.limitTok < int64(r.cutCap) || r.cumTok() >= float64(r.limitTok)):
+#       return false
+#
+# 客户端传 `max_tokens=16000`，正好等于 cap，`cumTok() >= 16000` 成立 → 不续写。
+#
+# ## 为什么原来的判断是对的，但这里不适用
+#
+# 原逻辑的意图：客户端说「只要 16000」，就别偷偷续到 32000 —— 那是尊重意图。
+# 但 **DSH 的 `maxTokens` 语义不同**。`config-catalog.zh.md:2177-2183` 原文：
+#
+#   Maximum output tokens. Configuring one also makes it this model's
+#   per-request default; a value inherited from the installed catalog, or the
+#   route's fallback, is the model's capability and never becomes a request
+#   default on its own.
+#
+# **它是「能力声明 + 每请求默认值」，不是「我只要这么多」。** DSH 每次请求
+# 都带 `max_tokens: 16000`，意思是「这模型最多能出 16000」——恰好就是上游的硬上限。
+#
+# 于是两边语义打架：
+#
+#   DSH：16000 是这个模型的能力上限（我如实声明）
+#   网关：客户端只要 16000（那截断了别续）
+#
+# 结果：模型被上游砍在 16000，网关不续写，假 stop 转发给 DSH，用户看到「死掉了」。
+#
+# ## 修法
+#
+# 当 `limitTok == cutCap` 时，把它当作**能力声明**而不是输出意图：
+# 这种限额恰好等于上游硬上限，说明客户端是在如实描述能力，不是想限制输出。
+# 此时允许续写（段数预算已经由 `segBudgetFor` 按 `ceil(limit/cap)` 算过，= 1 段，
+# 所以还要放开段数）。
+#
+# **只放宽「恰好等于 cap」这一种情况**，不放宽 `limitTok < cutCap`：
+# 客户端说「只要 8000」（低于 cap）仍然是明确的意图，必须尊重。
+sub("internal/upstream/continue.go", '''	case r.limitTok >= 0 && (r.limitTok < int64(r.cutCap) || r.cumTok() >= float64(r.limitTok)):
+		return false''', '''	// R52：limitTok == cutCap 视为「能力声明」而不是「输出意图」。
+	//
+	// 依据：DSH 的 maxTokens 文档（config-catalog.zh.md:2177-2183）说它是
+	// 「Maximum output tokens ... also makes it this model's per-request default」，
+	// 即**能力上限**，DSH 每次请求都如实带上。而 cutCap 就是上游的硬上限，
+	// 两者相等说明客户端在描述能力，不是想限制输出。
+	//
+	// 严格小于 cutCap 的限额仍然尊重（客户端真的要少一点）。
+	case r.limitTok >= 0 && r.limitTok != int64(r.cutCap) &&
+		(r.limitTok < int64(r.cutCap) || r.cumTok() >= float64(r.limitTok)):
+		return false''', "R52 limitTok==cutCap 视为能力声明")
+
+# 段数预算：limitTok == cutCap 时 segBudgetFor 会算出 1 段（ceil(16000/16000)=1），
+# 但 canContinue 要求 seg < segBudget-1，1 段时 seg=0 不满足 0 < 0 → 永不续写。
+# 所以能力声明场景要按「没声明限额」处理（默认 3 段）。
+sub("internal/upstream/continue.go", '''func segBudgetFor(limit int64, cutCap int) int {
+	segs := maxContinueSegments
+	if limit >= int64(cutCap) {''', '''func segBudgetFor(limit int64, cutCap int) int {
+	segs := maxContinueSegments
+	// R52：limit == cutCap 是「能力声明」（见 canContinue 的注释），
+	// 不是「客户端要这么多就够」。ceil(cap/cap)=1 会让 segBudget=1，
+	// 而 canContinue 要求 seg < segBudget-1 → 永远不续写。
+	// 这种情况按「没声明限额」处理，用默认段数。
+	if limit == int64(cutCap) {
+		return segs
+	}
+	if limit >= int64(cutCap) {''', "R52b 能力声明时用默认段数")
+
+sub("internal/upstream/continue.go", '''	// 限额必须按剩余额度下发：原样沿用客户端的 max_tokens，段 2 自己就能再吐一个 cap，
+	// 声明 20000 实交 32000，越了客户端的权。
+	if r.limitTok >= 0 {
+		remaining := r.limitTok - int64(r.cumTok())
+		if remaining < 1 {
+			return nil, errLimitSpent
+		}
+		for _, k := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
+			if _, ok := obj[k]; ok {
+				obj[k] = remaining
+			}
+		}
+	}''', '''	// 限额必须按剩余额度下发：原样沿用客户端的 max_tokens，段 2 自己就能再吐一个 cap，
+	// 声明 20000 实交 32000，越了客户端的权。
+	//
+	// R52c：`limitTok == cutCap` 是「能力声明」而不是「总预算」，**不做递减**。
+	//
+	// 依据见 canContinue 的注释：DSH 的 maxTokens 是「这模型每段最多能出多少」，
+	// 它每次请求都带 16000 —— 恰好等于上游硬上限。如果按「总预算」递减：
+	//   段1 用掉 16000 → remaining = 0 → errLimitSpent → 永远只能出 1 段
+	// 实测（2026-12-09 02:49）：seg=1、seg=2 都续写成功，第 3 段报
+	//   `续写请求体构造失败: continue: 已达客户端输出限额`
+	// 所以能力声明场景沿用原值，让每段都有完整的 cap。
+	if r.limitTok >= 0 && r.limitTok != int64(r.cutCap) {
+		remaining := r.limitTok - int64(r.cumTok())
+		if remaining < 1 {
+			return nil, errLimitSpent
+		}
+		for _, k := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
+			if _, ok := obj[k]; ok {
+				obj[k] = remaining
+			}
+		}
+	}''', "R52c 能力声明场景限额不递减")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
