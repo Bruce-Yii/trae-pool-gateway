@@ -1121,6 +1121,99 @@ sub("internal/upstream/continue.go", '''	// 限额必须按剩余额度下发：
 		}
 	}''', "R52c 能力声明场景限额不递减")
 
+# ── R53 段数用尽仍被截断时，如实报 finish_reason=length
+#
+# ## 问题（用户 2026-12-09 追问「输出不是10几万吗」引出的实测）
+#
+# 让 minimax-m4-max 写「至少 30000 字」，实测结果：
+#
+#   HTTP 200  849.5s
+#   finish_reason = stop
+#   completion_tokens = 48000      ← 正好 3 段 × 16000（段数预算用尽）
+#   content 长度 = 74967
+#
+# **48000 = maxContinueSegments(3) × cap(16000)**，说明三段全撞了 cap，
+# 但最终仍报 `stop`。DSH 看到 stop 当作「说完了」，实际内容还是被截断的。
+#
+# 这正是用户最初报的 bug 的**残留形态**：R51/R52 让续写能启动了，
+# 但续写**用尽**之后仍然谎报完成。
+#
+# ## 根因
+#
+# `handleDone` 在 `canContinue()` 返回 false 后走这条路径：
+#
+#   r.emitBlock(pend)   ← 把上游那条 finish_reason=stop 原样转发
+#   r.done = true
+#
+# `canContinue()` 为 false 的原因有两种，代码没有区分：
+#   ① 自然收尾（segTok 没撞 cap）      → stop 是对的
+#   ② 段数/限额用尽，但本段仍撞了 cap   → **stop 是谎报**
+#
+# ## 修法
+#
+# 在 emitBlock(pend) 之前判断：**如果本段撞了 cap（hitCap）却不能再续写**，
+# 说明内容仍被截断，改写 finish_reason 为 length，让 DSH 按截断处理
+# （它会提示用户/自动继续，而不是当作完成）。
+#
+# 复用已有的 `emitTruncated()` 语义（它已经处理了 errSeen / 空内容两个边界），
+# 但这里不能直接调它 —— 那条路径会**额外**补一个 done 块，而上游的 done 还在 pend 里
+# 没发出。所以这里用「改写 pend 里的 finish_reason」而不是「追加一个新 done」。
+sub("internal/upstream/continue.go", '''	r.noteToolOnlyCandidate(doneFinishOf(pend))
+	r.emitBlock(pend)
+	r.done = true
+	// 上游正常收尾：即便之前某段是断的（续写救回来了），整体也是完整的，不算错误。
+	r.readErr = nil
+}''', '''	// R53：本段撞了 cap 却续不下去（段数预算 / 限额用尽）—— 内容仍是被截断的，
+	// 不能把上游那条 finish_reason=stop 原样转发。改成 length，让下游按截断处理。
+	//
+	// 判据用 hitCap()：只有「正好压在上游硬上限」才算截断。自然收尾（比如只写了
+	// 8000 token 就说完了）hitCap 为 false，保持 stop 不动。
+	//
+	// 实测依据（2026-12-09）：minimax-m4-max 写「至少 30000 字」→
+	// completion_tokens=48000（3 段全撞 cap）、finish_reason=stop、content=74967 字符。
+	if r.hitCap() {
+		log.Printf("WARN: [continue] seg=%d model=%s completion_tokens=%d 段数用尽仍被截断 → 如实补 finish_reason=length",
+			r.seg, modelOfBody(r.body), int(r.segTok))
+		r.emitBlock(rewriteFinishReason(pend, "length"))
+		r.done = true
+		r.readErr = nil
+		return
+	}
+	r.noteToolOnlyCandidate(doneFinishOf(pend))
+	r.emitBlock(pend)
+	r.done = true
+	// 上游正常收尾：即便之前某段是断的（续写救回来了），整体也是完整的，不算错误。
+	r.readErr = nil
+}
+
+// rewriteFinishReason 把 done 块里 data 行的 finish_reason 改成 want，其余原样保留。
+//
+// 为什么是「改写」而不是「追加一个新 done」：上游的 done 还在 pend 里等着发出，
+// 追加会变成一条流两个终止帧（Codex 这类客户端直接报错）。
+func rewriteFinishReason(pend []string, want string) []string {
+	out := make([]string, 0, len(pend))
+	for _, l := range pend {
+		trimmed := strings.TrimSpace(l)
+		if !strings.HasPrefix(trimmed, "data:") {
+			out = append(out, l)
+			continue
+		}
+		var obj map[string]any
+		payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+		if payload == "[DONE]" || json.Unmarshal([]byte(payload), &obj) != nil {
+			out = append(out, l)
+			continue
+		}
+		obj["finish_reason"] = want
+		if b, err := json.Marshal(obj); err == nil {
+			out = append(out, "data:"+string(b)+"\\n")
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}''', "R53 段数用尽仍截断时如实报 length")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`
