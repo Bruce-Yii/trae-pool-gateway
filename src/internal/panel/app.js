@@ -203,17 +203,28 @@ function credTitle(a) {
   if (a && a.realm === 'intl') {
     return '国际版按美元计量：点「刷新」取一次剩余额度（上游积分字段恒 0，不是无限量）。';
   }
-  if (a && a.credits_yuan != null) {
-    const used = Number(a.credits_yuan || 0), quota = Number(a.quota_yuan || 0);
-    const pct = quota > 0 ? (used / quota * 100).toFixed(1) + '%' : '—';
-    return '已用 ' + fmtYuan(used) + ' / 席位基础会话额度 ' + fmtYuan(quota) +
-      '（占 ' + pct + '）。金额按官方计费公式从网关 token 台账算出：' +
-      '(输入−缓存)×输入单价 + 输出×输出单价 + 缓存×缓存单价，再乘活动 5 折。' +
-      '口径是**经过本网关**的累计，不等于官方账单（IDE 直连/补全不经过网关）。';
+  // 状态判定交给 moneyState（唯一判定点）
+  const st = moneyState(a);
+  const pct = st.quota > 0 && st.spent != null ? (st.spent / st.quota * 100).toFixed(1) + '%' : '—';
+  const base = '金额按官方计费公式从网关 token 台账算出：' +
+    '(输入−缓存)×输入单价 + 输出×输出单价 + 缓存×缓存单价，再乘活动 5 折。' +
+    '口径是**经过本网关**的累计，不等于官方账单（IDE 直连/补全不经过网关）。';
+  switch (st.kind) {
+    case 'exhausted':
+      return '已禁用：' + st.reason + '。台账里该号只有失败请求，算不出精确花费。';
+    case 'stopped':
+      return '该号被手动禁用（不是额度用完）。' +
+        (st.requests > 0 ? '台账里有 ' + st.requests + ' 次调用但算不出金额。' : '台账里没有调用记录。') +
+        '真实额度消耗只有 TRAE 官方后台有。';
+    case 'unknown':
+      return '该号有 ' + st.requests + ' 次调用记录，但全部失败（台账只对成功请求计价），' +
+        '算不出花费。真实额度消耗只有 TRAE 官方后台有。';
+    case 'fresh':
+      return '该号还没有经过网关的可计价调用，额度是满的（' + fmtYuan(st.quota) + '）。不是花了 0。';
+    default: // spent
+      return '已用 ' + fmtYuan(st.spent) + ' / 席位基础会话额度 ' + fmtYuan(st.quota) +
+        '（占 ' + pct + '）。' + base;
   }
-  // 积分兜底已删除（2026-12-05）：积分不参与扣费、计数器不刷新、无法兑换额度。
-  // 走到这里说明该号还没有经过网关的可计价调用 —— 显示说明而不是假额度。
-  return '该号还没有经过网关的可计价调用，暂无金额（不是花了 0）。';
 }
 // fmtYuan 元金额。额度列的分母是席位额度（40.00），分子可能只有 0.0004 元（一次小请求），
 // 固定 2 位小数会把小值显示成 0.00 —— 那就是"没花钱"的错觉。
@@ -232,6 +243,74 @@ function fmtYuan(v) {
   return '¥' + n.toFixed(2);
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// moneyState 账号的金额状态 —— **全前端唯一判定点**。
+//
+// ## 为什么要有这个函数
+//
+// 2026-12-04 ~ 12-10，「计费显示不对」被修了十几次，每次都只改一处。
+// 根本原因：`credits_yuan != null` 这个判断散在 6 个函数里
+// （credCell / credTitle / disabledReason / loadOverview / usCostCell / accSortList），
+// 每处的边界处理还不一样，改一处就漏另一处。
+//
+// 实测（2026-12-10）：57 处涉及 credits_yuan/quota_yuan，分布在 10 个函数。
+// 同一个「这个号花了多少、还剩多少」的问题，每个函数自己算一遍。
+//
+// 所以把判定收敛到这里，其它地方只读 `moneyState(a).kind`。
+//
+// ## 四种状态（不是三种）
+//
+// | kind        | 条件                              | 剩余额度显示 |
+// |-------------|-----------------------------------|--------------|
+// | `fresh`     | 未禁用、零调用                    | 满额         |
+// | `spent`     | 有可计价花费（credits_yuan 有值） | 额度 − 花费  |
+// | `unknown`   | 未禁用、有调用但算不出金额        | 未知         |
+// | `exhausted` | 已禁用 + 原因是额度用完           | 已用完       |
+// | `stopped`   | 已禁用 + 人为停用                 | 停用         |
+//
+// 关键区分：**已禁用 ≠ 额度用完**。实测 58 个已禁用里，50 个是 R44/R45
+// 自动禁（真用完），8 个是 `disabled from panel`（人为停用，额度可能还剩很多）。
+// 把它们混为一谈会误导用户去「启用」一个已经没额度的号。
+function moneyState(a) {
+  a = a || {};
+  const quota = Number(a.quota_yuan) || 0;
+  const hasSpent = a.credits_yuan != null;
+  const spent = hasSpent ? Number(a.credits_yuan) : null;
+  const reqs = (a.usage && Number(a.usage.requests)) || 0;
+  const reason = String(a.reason || '');
+
+  let kind;
+  if (a.disabled) {
+    // R44（台账到线）/ R45（上游 4220）才是「真用完」；其余一律按人为停用处理。
+    kind = /R4[45]|额度用完/.test(reason) ? 'exhausted' : 'stopped';
+  } else if (hasSpent) {
+    kind = 'spent';
+  } else if (reqs > 0) {
+    kind = 'unknown';
+  } else {
+    kind = 'fresh';
+  }
+
+  // remain: 剩余额度。unknown/stopped/exhausted 给不出可信数字，一律 null。
+  // 调用方要显示「未知」而不是 0 —— 0 会被读成「没额度了」。
+  let remain = null;
+  if (kind === 'fresh') remain = quota;
+  else if (kind === 'spent') remain = Math.max(0, quota - spent);
+
+  return {
+    kind,
+    quota,
+    spent,          // null = 算不出
+    remain,         // null = 给不出可信值
+    requests: reqs,
+    reason,
+    over: kind === 'spent' && quota > 0 && spent >= quota,
+    overBy: kind === 'spent' && quota > 0 && spent > quota ? spent - quota : 0,
+    // counted: 这个号该不该计入「剩余额度」汇总。只有 fresh/spent 该算。
+    counted: kind === 'fresh' || kind === 'spent',
+  };
+}
+
 // credCell 额度列单元格：只给一行「剩余 / 总额」；已用量与百分比在悬停提示（credTitle）里，
 // 单元格再压一行小字是重复。
 function credCell(a) {
@@ -247,73 +326,32 @@ function credCell(a) {
     return '<div class="n" style="color:var(--ink-3)">—</div>' +
       '<div class="note">待刷新（美元额度）</div>';
   }
-  // 有按 token 台账算出的金额就按元显示。分子 = 经过网关的累计花费，
-  // 分母 = 席位基础会话额度（团队版 40 元/席/月，官方套餐表 + 官方 xlsx 双证）。
-  // credits 字段仍是积分，**不做任何换算**；没有 credits_yuan 就照上游原样显示积分。
-  if (a.credits_yuan != null) {
-    // 口径：左边余额、右边总量。原来是「已花 / 总额」，用户要求改「剩余 / 总额」。
-    const spent = Number(a.credits_yuan) || 0;
-    const quota = Number(a.quota_yuan) || 0;
-    if (quota > 0 && spent >= quota) {
-      // 超支：不夹成 0，显示实际超支额并标红。
-      // 旧版 Math.max(0, quota - spent) 让超 ¥7.95 和超 ¥0.28 看起来一样。
-      const over = spent - quota;
-      return '<div class="n" style="color:var(--bad)" title="已超支 ' + esc(fmtYuan(over)) +
-        '（已花 ' + esc(fmtYuan(spent)) + ' / 额度 ' + esc(fmtYuan(quota)) + '）">超支 ' +
-        esc(fmtYuan(over)) + '<span class="tot">/' + esc(fmtYuan(quota)) + '</span></div>';
-    }
-    const remain = quota > 0 ? Math.max(0, quota - spent) : 0;
-    return '<div class="n">' + esc(fmtYuan(remain)) +
-      (quota > 0 ? '<span class="tot">/' + esc(fmtYuan(quota)) + '</span>' : '') + '</div>';
-  }
-  // credits_yuan == null 有三种情况，必须分开显示，否则都显示「—」或都显示「满额」都是错的：
-  //
-  //   ① 已禁用（disabled=true）
-  //      → 禁用本身就证明额度用完了（R44 台账到线 / R45 上游 4220）。
-  //        台账算不出金额是因为**桶里全是失败请求**（p=0 c=0），不是没花钱。
-  //        实测 11125：reason 明写「台账 ¥39.33 >= ¥39.20」，但 credits_yuan 为空。
-  //        显示「¥40.00/¥40.00」（满额）是严重误导 —— 会让用户以为这个号还能用。
-  //
-  //   ② 未禁用但有调用记录（requests>0）
-  //      → 调过但全失败，算不出金额。显示「未知」，不猜。
-  //
-  //   ③ 未禁用且零调用
-  //      → 真正的新号，额度是满的。显示满额。
-  const quotaOnly = Number(a.quota_yuan) || 0;
-  if (quotaOnly > 0) {
-    if (a.disabled) {
-      // 已禁用 ≠ 一定是额度用完。实测 2026-12-10：58 个已禁用里
-      // 50 个是 R44/R45 自动禁（真用完），8 个是「disabled from panel」（人为停用，
-      // 额度可能还剩很多）。把后者也标「已用完」是新的误导。
-      const why = String(a.reason || '');
-      const exhausted = /R4[45]|额度用完/.test(why);
-      if (exhausted) {
-        return '<div class="n" style="color:var(--bad)" title="已禁用：' +
-          esc(why.replace(/^R\d+\s*/, '')) +
-          '。台账里该号只有失败请求，算不出精确花费。">已用完' +
-          '<span class="tot">/' + esc(fmtYuan(quotaOnly)) + '</span></div>';
-      }
-      // 人为禁用：额度未知（台账可能算不出），但不能说「用完」
-      const reqs2 = (a.usage && Number(a.usage.requests)) || 0;
-      const tip = '该号被手动禁用（不是额度用完）。' +
-        (reqs2 > 0 ? '台账里有 ' + reqs2 + ' 次调用记录但算不出金额，' : '台账里没有调用记录，') +
-        '真实额度消耗只有 TRAE 官方后台有。';
-      return '<div class="n" style="color:var(--ink-3)" title="' + esc(tip) + '">停用' +
-        '<span class="tot">/' + esc(fmtYuan(quotaOnly)) + '</span></div>';
-    }
-    const reqs = (a.usage && Number(a.usage.requests)) || 0;
-    if (reqs > 0) {
-      return '<div class="n" style="color:var(--ink-3)" title="该号有 ' + reqs +
+  // 状态判定全部交给 moneyState（唯一判定点），这里只负责渲染。
+  const st = moneyState(a);
+  const q = st.quota > 0 ? '<span class="tot">/' + esc(fmtYuan(st.quota)) + '</span>' : '';
+  switch (st.kind) {
+    case 'exhausted':
+      return '<div class="n" style="color:var(--bad)" title="已禁用：' +
+        esc(st.reason.replace(/^R\d+\s*/, '')) +
+        '。台账里该号只有失败请求，算不出精确花费。">已用完' + q + '</div>';
+    case 'stopped':
+      return '<div class="n" style="color:var(--ink-3)" title="该号被手动禁用（不是额度用完）。' +
+        (st.requests > 0 ? '台账里有 ' + st.requests + ' 次调用记录但算不出金额，' : '台账里没有调用记录，') +
+        '真实额度消耗只有 TRAE 官方后台有。">停用' + q + '</div>';
+    case 'unknown':
+      return '<div class="n" style="color:var(--ink-3)" title="该号有 ' + st.requests +
         ' 次调用记录，但全部失败（台账只对成功请求计价），算不出花费。' +
-        '真实额度消耗只有 TRAE 官方后台有。">未知' +
-        '<span class="tot">/' + esc(fmtYuan(quotaOnly)) + '</span></div>';
-    }
-    // 真正的新号：一次调用都没有，额度是满的
-    return '<div class="n">' + esc(fmtYuan(quotaOnly)) +
-      '<span class="tot">/' + esc(fmtYuan(quotaOnly)) + '</span></div>';
+        '真实额度消耗只有 TRAE 官方后台有。">未知' + q + '</div>';
+    case 'fresh':
+      return '<div class="n">' + esc(fmtYuan(st.quota)) + q + '</div>';
+    default: // spent
+      if (st.over) {
+        return '<div class="n" style="color:var(--bad)" title="已超支 ' + esc(fmtYuan(st.overBy)) +
+          '（已花 ' + esc(fmtYuan(st.spent)) + ' / 额度 ' + esc(fmtYuan(st.quota)) + '）">超支 ' +
+          esc(fmtYuan(st.overBy)) + q + '</div>';
+      }
+      return '<div class="n">' + esc(fmtYuan(st.remain)) + q + '</div>';
   }
-  // 连 quota_yuan 都没有（国际版 / 数据缺失）→ 「—」是诚实的
-  return '<div class="n" style="color:var(--ink-3)">—</div>';
 }
 
 // expCell 到期列：0 = 上游没给到期信息，不猜。临近/已过期才上标签，正常不动声色。
@@ -376,11 +414,19 @@ function disabledReason(a) {
     return ['凭证失效', '连续 3 次 session 失效被自动禁用；重新登录后点「启用」即可恢复选号'];
   }
   if (r === 'disabled from panel') return ['手动禁用', '在面板上点了「禁用」；点「启用」可恢复选号'];
-  if (r) return [r, '禁用原因：' + r];
-  const quota = Number(a.quota_yuan || 0);
-  const used = Number(a.credits_yuan);
-  if (quota > 0 && Number.isFinite(used) && used >= quota) {
-    return ['额度耗尽', '已花 ' + fmtYuan(used) + ' ≥ 席位额度 ' + fmtYuan(quota) +
+  if (r) {
+    // R44/R45 是「额度用完」的自动禁用，去掉补丁编号后给人话（用户不认识 R44）。
+    if (/R4[45]/.test(r)) {
+      const st = moneyState(a);
+      return ['额度耗尽', '已花 ' + fmtYuan(st.spent || 0) + ' ≥ 席位额度 ' + fmtYuan(st.quota) +
+        '；额度用尽后上游会拒服务（实测 code=4220）'];
+    }
+    return [r, '禁用原因：' + r];
+  }
+  // 没有 reason：用 moneyState 兜底判断（它是唯一判定点，不在这里另写一套）
+  const st = moneyState(a);
+  if (st.kind === 'exhausted' || (st.quota > 0 && st.spent != null && st.spent >= st.quota)) {
+    return ['额度耗尽', '已花 ' + fmtYuan(st.spent || 0) + ' ≥ 席位额度 ' + fmtYuan(st.quota) +
       '；额度用尽后上游会拒服务（实测 code=4220）'];
   }
   return ['原因未知', '池状态里没有 reason 字段（老版本或手工改的 state.json）；点「启用」可恢复选号'];
@@ -400,7 +446,8 @@ let accLast = [];
 function accSortList(list) {
   const out = (list || []).slice();
   if (!accSort) return out;
-  const key = a => (a && a.credits_yuan != null ? Number(a.credits_yuan) : NaN);
+  // 排序键 = 已花金额（moneyState 是唯一判定点）。算不出金额的号恒排最后。
+  const key = a => { const st = moneyState(a); return st.spent != null ? st.spent : NaN; };
   const dir = accSort === 'used_asc' ? 1 : -1;
   out.sort((x, y) => {
     const a = key(x), b = key(y);
@@ -605,51 +652,41 @@ async function loadOverview(quiet) {
     $('sCooling').textContent = d.cooling;
     $('sDisabled').textContent = d.disabled;
     // 积分合计已彻底移除（AGENTS.md 第 16 条：禁止显示或计算积分）。
-    // 旧版这里留了 cSum/cTot 两个 reduce 累加 credits，判空后仍会算 —— 一并删掉。
-    // 已花费用（元）：只累加有 credits_yuan 的号（没有 = 该号没有可计价调用，不是花了 0）。
-    // 分母 = 有额度的号数 × 席位额度，与每行「¥X / ¥40.00」的分母一致。
-    const costSum = list.reduce((s, a) => s + (a.credits_yuan != null ? Number(a.credits_yuan) : 0), 0);
-    const quotaSum = list.reduce((s, a) => s + (a.quota_yuan ? Number(a.quota_yuan) : 0), 0);
-    const costEl = $('sCost');
+    //
+    // 「剩余额度」汇总：全部走 moneyState，不再各算各的。
+    //
+    // 这段代码原来是 R15/R16/R17/R56 四层补丁叠加的产物（money / moneyUsable
+    // 两个变量并存，其中一次还因变量重名把整个面板打崩）。现在收敛成一份。
+    const costEl = sCost;
     if (costEl) {
-      // 金额和超支分两行：挤一行需要 247px，卡片只有 160px 可用，会被 ellipsis 裁掉。
-      const over = list.filter(a => a.quota_yuan > 0 && a.credits_yuan != null && a.credits_yuan >= a.quota_yuan).length;
-      // 口径：左边余额、右边总量，中间斜杠 —— 与账号表每行「¥X / ¥40.00」一致。
-      // 原来是「已花 / 总额」，用户要求改成「剩余 / 总额」。
-      const remain = Math.max(0, quotaSum - costSum);
-      const money = quotaSum > 0
+      const states = list.map(a => ({ a, st: moneyState(a) }));
+      // 只统计 counted 的号（fresh / spent）。已禁用、算不出金额的号都不进汇总：
+      //   - exhausted/stopped：花不出去了，算进去就是假余额
+      //   - unknown：连花了多少都不知道，按 0 计会偏乐观
+      const counted = states.filter(x => x.st.counted);
+      const quotaSum = counted.reduce((s, x) => s + x.st.quota, 0);
+      const spentSum = counted.reduce((s, x) => s + (x.st.spent || 0), 0);
+      const remain = Math.max(0, quotaSum - spentSum);
+      const over = counted.filter(x => x.st.over).length;
+      const unknownCnt = states.filter(x => x.st.kind === 'unknown').length;
+
+      // 口径：左边余额、右边总量，与账号表每行「¥X / ¥40.00」一致。
+      const moneyHtml = quotaSum > 0
         ? fmtYuan(remain) + '<span style="font-size:12px;color:var(--ink-3);font-weight:400"> / ' + fmtYuan(quotaSum) + '</span>'
         : fmtYuan(remain);
-      // money 现在含 HTML（总额用了小字号），必须走 innerHTML；esc 会把标签转义成文字。
-      // R56：金额只统计**当前可用**的号。已禁用的号（额度用完 / 人工停用）
-      // 一分钱都花不出去，把它们算进「剩余额度」是纯误导。
-      // 实测 2026-12-10：80 个号里 56 个已禁用，其中 34 个 credits_yuan 是 nil
-      // （台账全是失败请求算不出金额），按 40-0=40 算成满额 → 假余额 ¥1365，
-      // 占显示总额 ¥1868 的 73%，真实可用只有 ¥502.96。
-      const usable = list.filter(a => !a.disabled);
-      const usableQuota = usable.reduce((s, a) => s + (a.quota_yuan ? Number(a.quota_yuan) : 0), 0);
-      // 已花金额：只累加**台账算得出的**。算不出的号（全是失败请求）按 0 计，
-      // 这会让剩余额度偏乐观 —— 在 title 里写明，不假装精确。
-      const usableCost = usable.reduce((s, a) => s + (a.credits_yuan != null ? Number(a.credits_yuan) : 0), 0);
-      const unknownCost = usable.filter(a => a.credits_yuan == null).length;
-      const usableRemain = Math.max(0, usableQuota - usableCost);
-      // 注意：不能重新声明 `money` —— R16 上面已经用 const 声明过（同作用域），
-      // 再声明一次就是 `Identifier 'money' has already been declared`，整个 loadOverview
-      // 抛异常 → 所有统计卡显示 "-"（2026-12-10 实测踩到）。
-      // 这里用独立变量名 moneyUsable，最后再拼进去。
-      const moneyUsable = usableQuota > 0
-        ? fmtYuan(usableRemain) + '<span style="font-size:12px;color:var(--ink-3);font-weight:400"> / ' + fmtYuan(usableQuota) + '</span>'
-        : fmtYuan(usableRemain);
       const overHtml = over > 0
         ? '<span style="display:block;font-size:12px;color:var(--bad);margin-top:2px">' + over + ' 个超支</span>'
         : '';
-      costEl.innerHTML = '<span style="display:block;white-space:nowrap">' + moneyUsable + '</span>' + overHtml;
-      costEl.title = '剩余额度 = 当前可用 ' + usable.length + ' 个号的席位额度 − 台账花费。' +
-        '已禁用的 ' + (list.length - usable.length) + ' 个号不计入（它们花不出去了）。' +
-        (unknownCost > 0
-          ? ' ⚠ 其中 ' + unknownCost + ' 个可用号的台账只有失败请求、算不出花费，按 0 计 —— ' +
-            '所以这个数字**偏乐观**，真实余额只有 TRAE 官方后台有。'
-          : ' 花费按官方计费公式从 token 台账推算。');
+      // moneyHtml 含 HTML（总额小字号），必须 innerHTML；esc 会把标签转义成文字。
+      costEl.innerHTML = '<span style="display:block;white-space:nowrap">' + moneyHtml + '</span>' + overHtml;
+
+      // title 说清口径 —— 用户看不到代码，只能看悬停。
+      const skipped = list.length - counted.length;
+      costEl.title = '剩余额度 = ' + counted.length + ' 个可用号的席位额度 − 台账花费。' +
+        (skipped > 0 ? '另有 ' + skipped + ' 个号不计入（已禁用/算不出金额）。' : '') +
+        (unknownCnt > 0
+          ? ' ⚠ 其中 ' + unknownCnt + ' 个号只有失败请求、算不出花费，未计入 —— 所以这个数字**偏乐观**，真实余额只有 TRAE 官方后台有。'
+          : ' 花费按官方计费公式从 token 台账推算，口径是「经过本网关的流量」，不等于官方账单。');
     }
     // 国际版额度是美元，单独一张卡，不并进「积分合计」——两个口径不可换算，
     // 相加只会得到一个既不是积分也不是美元的假数。没有美元账号就整卡隐藏。
@@ -1543,7 +1580,8 @@ function usSortRows(rows, sort) {
 let usQuotaByUID = {};
 
 function usCostCell(a) {
-  const spent = (a && a.credits_yuan != null) ? Number(a.credits_yuan) : null;
+  const st = moneyState(a);
+  const spent = st.spent;
   const uid = a && a.key;
   const quota = (uid && usQuotaByUID[uid]) ? Number(usQuotaByUID[uid]) : 0;
   if (spent == null) {
