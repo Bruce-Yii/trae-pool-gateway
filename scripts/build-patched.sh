@@ -1214,6 +1214,74 @@ func rewriteFinishReason(pend []string, want string) []string {
 	return out
 }''', "R53 段数用尽仍截断时如实报 length")
 
+sub("internal/upstream/continue.go", '''	// R53：本段撞了 cap 却续不下去（段数预算 / 限额用尽）—— 内容仍是被截断的，
+	// 不能把上游那条 finish_reason=stop 原样转发。改成 length，让下游按截断处理。
+	//
+	// 判据用 hitCap()：只有「正好压在上游硬上限」才算截断。自然收尾（比如只写了
+	// 8000 token 就说完了）hitCap 为 false，保持 stop 不动。
+	//
+	// 实测依据（2026-12-09）：minimax-m4-max 写「至少 30000 字」→
+	// completion_tokens=48000（3 段全撞 cap）、finish_reason=stop、content=74967 字符。
+	if r.hitCap() {
+		log.Printf("WARN: [continue] seg=%d model=%s completion_tokens=%d 段数用尽仍被截断 → 如实补 finish_reason=length",
+			r.seg, modelOfBody(r.body), int(r.segTok))
+		r.emitBlock(rewriteFinishReason(pend, "length"))
+		r.done = true
+		r.readErr = nil
+		return
+	}''', '''	// R53：本段撞了 cap 却续不下去 —— 内容仍是被截断的，
+	// 不能把上游那条 finish_reason=stop 原样转发。改成 length，让下游按截断处理。
+	//
+	// 判据用 hitCap()：只有「正好压在上游硬上限」才算截断。自然收尾（比如只写了
+	// 8000 token 就说完了）hitCap 为 false，保持 stop 不动。
+	//
+	// 实测依据（2026-12-09）：minimax-m4-max 写「至少 30000 字」→
+	// completion_tokens=48000（3 段全撞 cap）、finish_reason=stop、content=74967 字符。
+	//
+	// R54：**日志要写清是哪个分支拦的续写**。
+	// 原来不管哪条分支都打「段数用尽」，2026-12-10 排查时被误导 ——
+	// 实际 seg=0（第一段）就报「用尽」是不可能的，真相是 toolSeen（DSH 是 agent，
+	// 几乎每轮都带 tool_calls，而 continue.go 的设计是「有 tool_calls 分片不续写，
+	// 残缺参数拼接风险大」）。
+	if r.hitCap() {
+		log.Printf("WARN: [continue] seg=%d/%d model=%s completion_tokens=%d 撞 cap 但续写被拦（%s）→ 如实补 finish_reason=length",
+			r.seg, r.segBudget, modelOfBody(r.body), int(r.segTok), r.whyNoContinue())
+		r.emitBlock(rewriteFinishReason(pend, "length"))
+		r.done = true
+		r.readErr = nil
+		return
+	}''', "R53 段数用尽仍截断时如实报 length")
+
+# R54：canContinue 的拦截原因（日志用）。顺序与 canContinue 的 switch 一致。
+sub("internal/upstream/continue.go", '''// hitCap 本段的 completion_tokens 落在「该模型 cap」上（不是随便超过它）。''',
+    '''// whyNoContinue 说明 canContinue 是被哪一条拦下的（**只用于日志**）。
+//
+// 为什么需要：2026-12-10 排查「DSH 经常输出到上限就停」时，日志只写「段数用尽」，
+// 但 seg=0（第一段）不可能用尽 —— 实际是 toolSeen（DSH 是 agent，每轮都带
+// tool_calls，而 continue.go 明确不续带 tool_calls 的段，怕拼接出残缺参数）。
+// 日志说谎导致我按「段数不够」去改，方向错了。
+func (r *ContinueReader) whyNoContinue() string {
+	switch {
+	case r.seg >= r.segBudget-1:
+		return "段数用尽"
+	case r.errSeen:
+		return "流内已报错"
+	case r.toolSeen:
+		return "本段含 tool_calls（设计上不续写，怕残缺参数）"
+	case r.text.Len() == 0:
+		return "没有正文"
+	case !r.hitCap():
+		return "没撞 cap"
+	case r.limitTok >= 0 && r.limitTok != int64(r.cutCap) &&
+		(r.limitTok < int64(r.cutCap) || r.cumTok() >= float64(r.limitTok)):
+		return "客户端限额"
+	}
+	return "未知"
+}
+
+// hitCap 本段的 completion_tokens 落在「该模型 cap」上（不是随便超过它）。''',
+    "R54 日志说明续写被哪条拦下")
+
 sub("internal/usage/usage.go", '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`''', '''	CH  int64 `json:"ch,omitempty"`
 	CHN int64 `json:"chn,omitempty"`

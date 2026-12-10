@@ -73,10 +73,38 @@ if [ "$MODE" = "--write" ]; then
   BASE="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${VERSION}"
   REL="https://github.com/${UPSTREAM_REPO}/releases/download/${VERSION}"
   echo "拉取上游 config.example.json 与 checksums.txt"
-  curl -fsSL --max-time 30 "$BASE/config.example.json" -o work/upstream/config.example.json \
-    || { echo "拉不到配置模板" >&2; exit 1; }
-  curl -fsSL --max-time 30 "$REL/checksums.txt" -o work/upstream/checksums.txt \
-    || { echo "拉不到 checksums.txt（release 不存在？）" >&2; exit 1; }
+  # 同 checksums.txt：拉不到就复用本地缓存（网络问题时不让 --write 完全不可用）。
+  # config.example.json 只用来核对「上游还有没有这些字段」，本地缓存是同一 VERSION
+  # 的产物时等价。
+  if ! curl -fsSL --max-time 30 "$BASE/config.example.json" -o work/upstream/config.example.json.new 2>/dev/null; then
+    if [ -s work/upstream/config.example.json ]; then
+      echo "  config.example.json 拉取失败，复用本地缓存" >&2
+      rm -f work/upstream/config.example.json.new
+    else
+      echo "拉不到配置模板且本地无缓存" >&2
+      rm -f work/upstream/config.example.json.new
+      exit 1
+    fi
+  else
+    mv work/upstream/config.example.json.new work/upstream/config.example.json
+  fi
+  # 拉不到时**复用本地缓存**（若版本匹配）。2026-12-10 实测：
+  # raw.githubusercontent.com 通，但 release-assets.githubusercontent.com 被网络挡，
+  # 而本地缓存的 checksums.txt 正是同一个 VERSION —— 硬失败会让 --write 在
+  # 一个纯网络问题上完全不可用，而它的目的只是刷新哈希。
+  # 版本不匹配才真失败（那是「缓存过期」，不能用）。
+  if ! curl -fsSL --max-time 30 "$REL/checksums.txt" -o work/upstream/checksums.txt.new 2>/dev/null; then
+    if [ -s work/upstream/checksums.txt ] && grep -q "$VERSION" work/upstream/checksums.txt; then
+      echo "  checksums.txt 拉取失败，复用本地缓存（版本匹配 $VERSION）" >&2
+      rm -f work/upstream/checksums.txt.new
+    else
+      echo "拉不到 checksums.txt 且本地无匹配缓存（release 不存在或网络不通）" >&2
+      rm -f work/upstream/checksums.txt.new
+      exit 1
+    fi
+  else
+    mv work/upstream/checksums.txt.new work/upstream/checksums.txt
+  fi
 
   missing=0
   for p in "${PATHS[@]}"; do
