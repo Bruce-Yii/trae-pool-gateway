@@ -36,6 +36,7 @@ import (
 	"io"
 	"log"
 	"strings"
+	"sync"
 
 	"traework2api/internal/auth"
 )
@@ -67,10 +68,37 @@ var soloCutCaps = map[string]int{
 	// 证据：日志 WARN 出现 10 次（2026-12-08 20:37 ~ 2026-12-09 02:39），
 	// 外加一次独立复现（从 1 数到 20000，completion_tokens=16000 finish=stop）。
 	"minimax-m4__max": 16000,
+	// R58：2026-12-10 登记。**模型表声明 32000，实际截在 16000** ——
+	// 这是关键教训：TRAE 的 max_output_tokens 不可信。
+	// 证据：日志 WARN 2 次 + 独立复现（写 1..12000，completion_tokens=16000 停在 5359）。
+	// 同样的问题 glm-5.3__max 早就有（见文件头注释）。
+	"DeepSeek-V4.1-Flash-1017__max": 16000,
+	"DeepSeek-V4.1-Flash-1017":      16000,
 }
 
-// cutCapFor 出站请求体 → 该模型的单次输出硬上限。变体名优先于裸名：config_name 恒是
-// 裸 ID，排在前面会把变体键遮住。解析失败回落默认（宁可漏判截断，不可凭空续写）。
+// cutCapFor 出站请求体 → 该模型的单次输出硬上限。
+//
+// ## 判定顺序（2026-12-10 第二次修正）
+//
+//  1. **手写表 soloCutCaps**（实测值，权威）
+//  2. 模型表里 TRAE 给的值（ModelInfo.MaxTokens）
+//  3. 默认 soloCutCapDefault
+//
+// ## 为什么手写表优先（第一版搞反了）
+//
+// 第一版让模型表优先，结果 DeepSeek-V4.1-Flash-1017 仍然不续写 ——
+// **模型表声明 32000，实际截在 16000**：
+//
+//	模型表 max_output_tokens = 32000
+//	实测 completion_tokens  = 16000（停在 5359，内容明显没写完）
+//
+// 同样的事 glm-5.3__max 早就有（见文件头注释：「glm-5.3-max 在 16000 处截断，
+// 裸 glm-5.3 则不截」）。**TRAE 的 max_output_tokens 是「能力声明」，
+// 不等于「实际单次能出多少」。**
+//
+// 所以：手写表（实测攒出来的）是权威，模型表只在手写表没登记时兜底。
+// 模型表兜底时取 min(声明值, soloCutCapDefault) —— 宁可早判截断（多续写一次），
+// 也不要漏判（用户看到半句话）。
 func cutCapFor(body []byte) int {
 	var obj struct {
 		Model      string `json:"model"`
@@ -79,6 +107,9 @@ func cutCapFor(body []byte) int {
 	if json.Unmarshal(body, &obj) != nil {
 		return soloCutCapDefault
 	}
+
+	// ① 手写表（实测值，权威）。变体名优先于裸名：config_name 恒是裸 ID，
+	//    排前面会把变体键遮住。
 	keys := []string{obj.Model}
 	if i := strings.Index(obj.Model, "__"); i > 0 {
 		keys = append(keys, obj.Model[:i])
@@ -89,7 +120,71 @@ func cutCapFor(body []byte) int {
 			return v
 		}
 	}
+
+	// ② 模型表兜底：声明值不可信（可能虚高），取 min(声明, 默认)。
+	//    这样「声明 32000 实际 16000」的模型仍会按 16000 判（因为默认是 32000，
+	//    取 min 还是 32000 —— 所以这条只能兜住「声明值比默认小」的情况）。
+	//    真正的保护是 ③ 那条 WARN：漏判时日志会喊，喊了就补进手写表。
+	if v := capFromCatalog(obj.Model); v > 0 {
+		if v > soloCutCapDefault {
+			return soloCutCapDefault
+		}
+		return v
+	}
+	if i := strings.Index(obj.Model, "__"); i > 0 {
+		if v := capFromCatalog(obj.Model[:i]); v > 0 {
+			if v > soloCutCapDefault {
+				return soloCutCapDefault
+			}
+			return v
+		}
+	}
+
 	return soloCutCapDefault
+}
+
+// capFromCatalog 从已拉取的模型表里查该出站名的 max_output_tokens。
+//
+// 数据源是 Client 缓存的 ModelInfo（TRAE 的 model_detail_list[].max_tokens）。
+// 拿不到返回 0，让调用方走兜底 —— 不猜。
+//
+// 匹配规则：先精确，再忽略大小写。**不做前缀匹配** ——
+// `DeepSeek-V4.1-Flash-1017` 和 `DeepSeek-V4.1-Flash` 是不同模型，前缀匹配会串。
+func capFromCatalog(name string) int {
+	if name == "" || catalogModels == nil {
+		return 0
+	}
+	catalogModels.mu.RLock()
+	defer catalogModels.mu.RUnlock()
+	for _, mi := range catalogModels.list {
+		if mi.ID == name && mi.MaxTokens > 0 {
+			return int(mi.MaxTokens)
+		}
+	}
+	for _, mi := range catalogModels.list {
+		if strings.EqualFold(mi.ID, name) && mi.MaxTokens > 0 {
+			return int(mi.MaxTokens)
+		}
+	}
+	return 0
+}
+
+// catalogCache 模型表快照（FetchModels 成功后写入，供 cutCapFor 查上限）。
+//
+// 为什么用全局变量：cutCapFor 在流处理热路径上，签名里没有 Client。
+// 传 Client 进来要改 5 个调用点，而这份数据本身是进程级只读的。
+var catalogModels = &catalogCache{}
+
+type catalogCache struct {
+	mu   sync.RWMutex
+	list []ModelInfo
+}
+
+// SetCatalog 由 FetchModels 成功后调用，更新快照。
+func SetCatalog(list []ModelInfo) {
+	catalogModels.mu.Lock()
+	catalogModels.list = list
+	catalogModels.mu.Unlock()
 }
 
 // ContinueReader 读 SOLO SSE 并做事件级续写拼接。上层（StreamWithError/

@@ -1135,6 +1135,10 @@ func (c *Client) FetchModels(a *auth.Auth) ([]ModelInfo, error) {
 		// 面板上只看得到「某模型没有 Max」。回退照旧，但必须留痕。
 		log.Printf("[models] 批量视图拉取失败，退回单 function 视图（权威倍率/可见性/部分上下文口径拿不到）: %v", err)
 	}
+	// 把模型表快照给 continue.go 的 cutCapFor 用 —— 它靠 max_output_tokens 判断
+	// 「输出是否撞了上游硬上限」，原来只有手写表（每漏一个模型用户就经历一次
+	// 「输出到一半突然停」）。这里刷新后，新模型自动带上正确上限。
+	SetCatalog(out)
 	return out, nil
 }
 
