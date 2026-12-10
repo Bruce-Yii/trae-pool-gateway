@@ -1667,3 +1667,61 @@ console 返回 4220/4001（额度用完）
 
 **教训**：诊断日志按"会打出什么"分级。body 里可能有用户内容的，一律不打全文；
 要看形状就用现成的 `bodyShape()`（只打键名/角色序列/内容块类型，不打正文）。
+
+## 2026-12-10 14:08 「一直弹命令行」—— 两处启动方式都会建可见控制台
+
+用户原话：
+> 「检查下弹窗问题，一直弹命令行」
+
+### 一、根因（两处，各自独立）
+
+**① 网关每次启动都弹一个常驻窗口**（主因，今天弹了 6 次）
+
+`scripts\win\start.ps1` 用 `WMI Win32_Process.Create` 起 `cmd.exe` 做日志重定向。
+WMI 创建的是**新控制台进程**，Windows 给它分配 `PseudoConsoleWindow`；本机默认终端是
+Windows Terminal（`HKCU\Console\%%Startup` 的 `DelegationConsole` 指向 WT），于是这个
+隐藏控制台被 WT 接管成**可见窗口**。因为 `cmd.exe` 是 `tw2api.exe` 的父进程、会一直活着，
+窗口就常驻不关。
+
+这台机器今天 `traework2api listening on` 出现 6 次（12:54 / 12:58 / 13:00 / 13:42 / 13:47 /
+13:49 / 13:55），每次一个窗口 —— 对应用户看到的「一直弹」。
+
+**② 两个计划任务每小时/每次都以可见窗口跑 pwsh**
+
+`gemini-mcp-gateway-capture-sync`（每 1 小时）和 `DSH-LarkCliTokenKeepalive`（每 5 天）
+的 `Principal.LogonType = Interactive` 且 `Settings.Hidden = False`，`Execute` 直接是
+`pwsh`。实测触发一次，新增 1 个 `CASCADIA_HOSTING_WINDOW_CLASS` + 1 个
+`PseudoConsoleWindow`。
+
+### 二、修法与实测依据
+
+**① `conhost.exe --headless` 包一层**（`scripts\win\start.ps1`）
+
+同一台机器、同样的 `>>` 重定向，只换前缀：
+
+| 写法 | 新增可见窗口 | 日志重定向 |
+|---|---|---|
+| `cmd.exe /c "..."`（原） | **1 个** PseudoConsoleWindow + 1 个 WT 窗口 | 正常 |
+| `conhost.exe --headless cmd.exe /c "..."`（新） | **0 个** | 正常 |
+
+Job 脱离仍由 WMI 负责（12-08 那条不能退），只是把「新控制台」换成「无头控制台」。
+`--headless` 需 Windows 10 1809+，本机 22631 满足。`start.ps1` 的兜底分支
+（`Process.Start`）同步改成 `conhost --headless`。
+
+**② 两个计划任务改走 `wscript.exe //B` + `hidden-launch.vbs`**
+
+沿用 `MCP-12306-*` 系列已验证的隐藏启动方式，触发器原样保留。
+实测触发后新增窗口 **0 个**，`LastTaskResult = 0`，且日志确认真的干了活
+（gemini 同步 14:10:02 写入 5 个 envelope）——**不是「不运行」冒充「不弹窗」**。
+
+### 三、验收（都在 Windows 侧做）
+
+- 用修好的 `start.ps1` 重启生产网关：`healthz` 200，`CASCADIA/PseudoConsole` 窗口 **0 个**
+- 先起独立副本（7871，临时目录 + 1 个号）验证全链路，再动生产 —— 没有拿生产当试验品
+- 两个计划任务各实测触发一次：窗口 0，结果 0，产物有更新
+
+### 四、遗留
+
+`start.ps1` 的幂等检查只比 `app\tw2api.exe` 路径，不看端口/数据目录，所以
+`-TestMode` 在有生产实例时会被「已在运行」挡掉。这次靠复制一份 exe 绕开。
+不影响本次修复，记进 `docs/TODO.md`。

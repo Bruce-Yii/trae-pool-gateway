@@ -217,3 +217,24 @@ bash scripts/credits-status.sh 11125    # 单号
 「TRAE 是半成品」「需要服务端配置」「全世界没人能解决」，
 全部是我自己编的推测，而真实原因在自己代码里。
 
+
+---
+
+# [ ] B. `start.ps1` 的幂等检查不区分测试实例（2026-12-10 发现）
+
+**现状**：幂等检查只比 `app\tw2api.exe` 路径：
+
+```powershell
+$existing = Get-Process -Name "tw2api" -ErrorAction SilentlyContinue |
+  Where-Object { $_.Path -eq $Exe }
+if ($existing) { Say "已在运行（PID ...），不重复启动"; exit 0 }
+```
+
+`-TestMode` 用的是同一个 exe，只是配置不同，所以**生产实例在跑时
+`start.ps1 -TestMode` 会被「已在运行」直接挡掉**，起不来测试实例。
+
+**影响**：想按文档「先在 7867 验证再切生产」时验证不了，只能手工复制 exe 绕开
+（2026-12-10 修弹窗时就是这么绕的）。不影响生产功能。
+
+**建议改法**：幂等检查加上「命令行里的 `-config` 路径」比对，或 `-TestMode` 时直接跳过该检查。
+改完记得同时验 `start.ps1` 与 `start.ps1 -TestMode` 两条路径。

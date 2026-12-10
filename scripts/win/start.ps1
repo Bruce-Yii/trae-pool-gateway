@@ -144,8 +144,24 @@ Say "启动 $Exe"
 # `schtasks /Create` 报 Access is denied）。
 #
 # 日志重定向仍由 cmd 做：WMI 创建的是 cmd.exe，`>>` 在 cmd 里生效。
+#
+# **必须套一层 `conhost.exe --headless`，否则每次启动都弹一个命令行窗口。**
+#
+# 2026-12-10 用户报「一直弹命令行」。实测根因：WMI 的 Win32_Process.Create 创建的
+# 是**新控制台进程**，Windows 会给它分配一个 PseudoConsoleWindow；本机默认终端是
+# Windows Terminal（HKCU\Console\%%Startup 的 DelegationConsole 指向 WT），于是这个
+# 隐藏的控制台被 WT 接管成**可见窗口**，而且因为 cmd.exe 是 tw2api 的父进程、会一直
+# 活着，窗口就常驻不关。
+#
+# 复现与验证（2026-12-10，同一台机器）：
+#   - `cmd.exe /c "..."`（原写法）        → 新增 1 个 PseudoConsoleWindow + 1 个 WT 窗口
+#   - `conhost.exe --headless cmd.exe /c "..."` → 新增 0 个窗口，`>>` 重定向照常写入
+#
+# 所以只加 `conhost.exe --headless` 前缀：Job 脱离仍由 WMI 负责，日志重定向仍由 cmd
+# 负责，只是把「新控制台」换成「无头控制台」。--headless 需要 Windows 10 1809+，
+# 本机是 22631，满足。
 $logDirForCmd = $LogDir -replace '\\', '\'
-$cmdLine = 'cmd.exe /c ""' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1"'
+$cmdLine = 'conhost.exe --headless cmd.exe /c ""' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1"'
 
 $created = $false
 $newPid = 0
@@ -159,16 +175,17 @@ try {
     $created = $true
     Say "已通过 WMI 创建（cmd PID $newPid，不受 DSH 重启影响）"
   } else {
-    Say "WMI 创建失败（ReturnValue=$($res.ReturnValue)），退回 cmd start /b"
+    Say "WMI 创建失败（ReturnValue=$($res.ReturnValue)），退回 Process.Start"
   }
 } catch {
-  Say "WMI 创建异常（$($_.Exception.Message.Substring(0,[Math]::Min(60,$_.Exception.Message.Length)))），退回 cmd start /b"
+  Say "WMI 创建异常（$($_.Exception.Message.Substring(0,[Math]::Min(60,$_.Exception.Message.Length)))），退回 Process.Start"
 }
 
 if (-not $created) {
+  # 同样走 conhost --headless：`cmd /c start /b` 也会分配新控制台（见上面的说明）。
   $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = "cmd.exe"
-  $psi.Arguments = '/c start /b "" "' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1'
+  $psi.FileName = "conhost.exe"
+  $psi.Arguments = '--headless cmd.exe /c ""' + $Exe + '" -config "' + $ConfigPath + '" >> "' + $OutLog + '" 2>&1'
   $psi.WorkingDirectory = $WorkDir
   $psi.WindowStyle = "Hidden"
   $psi.CreateNoWindow = $true
