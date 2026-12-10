@@ -2934,6 +2934,55 @@ sub("internal/panel/app.js", '''      if (over > 0) {
     "R17 修 R16 的 textContent/innerHTML 混用")
 
 
+# ── R56 「剩余额度」只统计可用号 —— 已禁用的号是假余额
+#
+# 用户原话：「余额怎么变成1868了」
+#
+# 实测（2026-12-10）拆解：
+#
+#     可用 24 个号    → 剩余 ¥502.96    ← 真的
+#     已禁用 56 个号  → 剩余 ¥1365.40   ← 假的（额度早用完了）
+#     ─────────────────────────────────
+#     面板显示         ¥1868.36
+#
+# 已禁用 = 额度用完（R44/R45 自动禁）或人工停用，**一分钱都花不出去**。
+# 其中 34 个号的 credits_yuan 是 nil（台账里全是失败请求，算不出金额），
+# 面板按 `40 - 0 = 40` 把它们算成满额 —— 假余额占显示总额的 73%。
+#
+# 口径改成：**剩余额度只统计「现在真的能调用」的号**。已禁用的在「已禁用」卡里
+# 计数，不混进金额。悬停提示写明这个口径，避免「怎么比号数×40 少」的疑问。
+#
+# 必须排在 R15/R16/R17 之后：那三个补丁改的就是 costEl 这段渲染，
+# 插在它们前面会把锚点打乱（第一次改就踩了这个，R15 锚点命中 0 次）。
+sub("internal/panel/app.js", '''      const overHtml = over > 0
+        ? '<span style="display:block;font-size:12px;color:var(--bad);margin-top:2px">' + over + ' 个超支</span>'
+        : '';
+      costEl.innerHTML = '<span style="display:block;white-space:nowrap">' + money + '</span>' + overHtml;''',
+    '''      // R56：金额只统计**当前可用**的号。已禁用的号（额度用完 / 人工停用）
+      // 一分钱都花不出去，把它们算进「剩余额度」是纯误导。
+      // 实测 2026-12-10：80 个号里 56 个已禁用，其中 34 个 credits_yuan 是 nil
+      // （台账全是失败请求算不出金额），按 40-0=40 算成满额 → 假余额 ¥1365，
+      // 占显示总额 ¥1868 的 73%，真实可用只有 ¥502.96。
+      const usable = list.filter(a => !a.disabled);
+      const usableQuota = usable.reduce((s, a) => s + (a.quota_yuan ? Number(a.quota_yuan) : 0), 0);
+      const usableCost = usable.reduce((s, a) => s + (a.credits_yuan != null ? Number(a.credits_yuan) : 0), 0);
+      const usableRemain = Math.max(0, usableQuota - usableCost);
+      // 注意：不能重新声明 `money` —— R16 上面已经用 const 声明过（同作用域），
+      // 再声明一次就是 `Identifier 'money' has already been declared`，整个 loadOverview
+      // 抛异常 → 所有统计卡显示 "-"（2026-12-10 实测踩到）。
+      // 这里用独立变量名 moneyUsable，最后再拼进去。
+      const moneyUsable = usableQuota > 0
+        ? fmtYuan(usableRemain) + '<span style="font-size:12px;color:var(--ink-3);font-weight:400"> / ' + fmtYuan(usableQuota) + '</span>'
+        : fmtYuan(usableRemain);
+      const overHtml = over > 0
+        ? '<span style="display:block;font-size:12px;color:var(--bad);margin-top:2px">' + over + ' 个超支</span>'
+        : '';
+      costEl.innerHTML = '<span style="display:block;white-space:nowrap">' + moneyUsable + '</span>' + overHtml;
+      costEl.title = '剩余额度只统计当前可用的 ' + usable.length + ' 个号（已禁用的 ' +
+        (list.length - usable.length) + ' 个额度已用完，不计入）。花费按官方计费公式从 token 台账推算。';''',
+    "R56 剩余额度只统计可用号（已禁用是假余额）")
+
+
 # ── R18 删「签到冷却」「下次签到」两张卡（用户：没用，抠掉）
 # 签到本来就关着（checkin_enabled=false），这两张卡永远显示 0 / 已关，纯噪声。
 sub("internal/panel/index.html", '''        <div class="stat warn"><div class="v" id="sCheckin">-</div><div class="k">签到冷却</div></div>
