@@ -1576,18 +1576,50 @@ sub("internal/panel/panel.go", '''	TokenExpiresAt int64 `json:"token_expires_at,
 sub("internal/panel/panel.go", '''			if a.Life != nil {
 				rows[i].SuccessCount = a.Life.Requests - a.Life.Errors
 				rows[i].ErrTotal = a.Life.Errors
-			}''', '''			if a.Life != nil {
+			}''', '''			// R55：QuotaYuan（分母）**无条件赋值**，只有 CreditsYuan（分子）才看 Life.Yuan>0。
+			//
+			// 原实现把两个字段一起放在 `if a.Life.Yuan > 0` 里，后果：
+			// 新导入、还没产生任何调用的号，quota_yuan=0 → 前端算出「剩余 0」，
+			// 它的 ¥40 席位额度在面板上**完全看不见**。
+			//
+			// 实测（2026-12-10）：80 个号里 41 个 quota_yuan=0，
+			// 面板顶部「剩余额度」显示 ¥232.31/¥1560.00 —— 分母是 39×40 而不是
+			// 80×40，用户以为「才导 10 个号怎么余额只剩一百多」。
+			//
+			// 语义上分母与「花没花过钱」无关：席位额度是每号每月固定的 40 元，新号也有。
+			// 分子才需要区分「没花过（nil，前端显示 —）」和「花了 0.00」。
+			//
+			// **真正的位置在 rows 初始化处**（R55d）。踩过三次：
+			//   ① 从 `if a.Life.Yuan > 0` 挪到 `if a.Life != nil` → 41 只降到 40
+			//   ② 误嵌套进旧同名 if → 实际还在最外层里
+			//   ③ 放在「遍历 ByAccount」的循环里 → **只有台账里有记录的号才拿到 40**，
+			//      新号（台账里一次调用都没有）永远拿不到。这才是「导了 10 个号余额没涨」的真因。
+			if a.Life != nil {
 				rows[i].SuccessCount = a.Life.Requests - a.Life.Errors
 				rows[i].ErrTotal = a.Life.Errors
 				// 额度用**全历史**口径（Life），不是窗口口径：额度是按周期累计消耗的，
 				// 跟着 72 小时窗口滑动的数字会被读成"这个号只花了这么多"。
-				// 只在有可计价调用时给出（Yuan>0），否则留 nil 让前端显示积分。
 				if a.Life.Yuan > 0 {
 					y := a.Life.Yuan
 					rows[i].CreditsYuan = &y
-					rows[i].QuotaYuan = ''' + SEAT_QUOTA_YUAN + '''
 				}
 			}''', "overview 填充 CreditsYuan/QuotaYuan")
+
+# R55d：QuotaYuan 必须在 rows 初始化时就设好 ——
+# 上面那个补丁所在的位置是「遍历 ByAccount（台账账号）」的内层循环，
+# 只有台账里有记录的号才会执行到。新导入、还没调用的号在台账里没有记录，
+# 永远拿不到 quota_yuan，前端就把它的 ¥40 额度显示成 0。
+sub("internal/panel/panel.go", '''	rows := make([]accountRow, len(list))
+	for i, st := range list {
+		rows[i] = accountRow{Status: st}''', '''	rows := make([]accountRow, len(list))
+	for i, st := range list {
+		rows[i] = accountRow{Status: st}
+		// R55d：席位额度（分母）是**每号固定 40 元**，与「台账里有没有记录」无关。
+		// 必须在这里无条件设好 —— 下面的 ByAccount 循环只遍历「台账里有的账号」，
+		// 新导入、还没产生任何调用的号进不去，会导致面板把它的 ¥40 显示成 0。
+		// 实测（2026-12-10）：80 个号里 40 个 quota_yuan=0，用户看到
+		// 「剩余额度 ¥232.31/¥1560.00」以为「才导 10 个号余额只剩一百多」。
+		rows[i].QuotaYuan = ''' + SEAT_QUOTA_YUAN + '''''', "R55d 初始化时无条件设 QuotaYuan")
 
 # ───────────────── ⑤ app.js：额度列与用量页按元显示 ─────────────────
 # fmtYuan：元金额。额度列分母是 40.00，分子可能很小（0.0004 一次小请求），

@@ -26,13 +26,13 @@
   ],
   "guardSha256": "1d543eeda1515b532e38d10eeb99e5dd2a06a4a85f86572a03ce768bc4a92926",
   "policySha256": "08ad52dd1bc7b961ff55cd1686d849c60c3691b10bfee7a7bc388d219bce16f0",
-  "generatedAt": "2026-12-10T02:37:04Z",
+  "generatedAt": "2026-12-10T03:30:31Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
     "builtSha256": "bc216ee2605da22f632ee4d1d070697964e806455e53ba7f31f8b7cad263c850",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "a57d1796fc52d052b4d9c614c0a06763370122c8da527b5917a6f478b65a9141",
+    "patchScriptSha256": "5d0bf23243c9d9b27f4051f3df70b4d4a21578dc273ed223a392ffce5a978873",
     "patches": [
       "internal/server/handler.go: R43a handler.go 引入 os（积分降级开关）",
       "internal/server/handler.go: R42a 额度用完自动切积分通道",
@@ -78,6 +78,7 @@
       "internal/usage/usage.go: 聚合时累加 Yuan",
       "internal/panel/panel.go: accountRow 增加 CreditsYuan/QuotaYuan",
       "internal/panel/panel.go: overview 填充 CreditsYuan/QuotaYuan",
+      "internal/panel/panel.go: R55d 初始化时无条件设 QuotaYuan",
       "internal/panel/app.js: 新增 fmtYuan",
       "internal/panel/app.js: credCell 增加元分支",
       "internal/panel/app.js: credTitle 增加元分支",
