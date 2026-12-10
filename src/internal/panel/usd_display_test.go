@@ -37,8 +37,9 @@ const assert = require('assert');
 		extractJSFunc(t, src, "isUSD") + "\n" +
 		extractJSFunc(t, src, "fmtUSD") + "\n" +
 		extractJSFunc(t, src, "usdRemain") + "\n" +
-		extractJSFunc(t, src, "credTitle") + "\n" +
-		extractJSFunc(t, src, "credCell") + `
+		// credTitle / credCell 依赖 moneyState + fmtYuan（2026-12-10 收敛后）。
+		// 用 extractJSDeps 一次抠全，不用手工维护列表。
+		extractJSDeps(t, src, "credTitle", "credCell", "moneyState", "fmtYuan") + `
 // ① 美元金额：小数点后 5 位是真实存在的量级（实测已用 $0.00059）
 assert.strictEqual(fmtUSD(1), '$1.00', '整美元要带两位小数，别显示成裸 1');
 assert.strictEqual(fmtUSD(0.99941), '$0.99941');
@@ -66,9 +67,14 @@ assert.ok(!intlCell.includes('已用') && !/%/.test(intlCell), '已用与百分�
 assert.ok(!/>0<\/div>/.test(intlCell.replace(/<span[^>]*>[\s\S]*?<\/span>/g, '')),
   '美元号不能再出现裸 0（那正是「国际版显示 0」的观感）: ' + intlCell);
 
-// ④ 国内号渲染逐字不变
-const cnCell = credCell({ credits: 5466, credits_total: 5900 });
-assert.ok(cnCell.includes('>5466<') && cnCell.includes('/5900'), '国内号要照旧显示 剩余/总额，实得: ' + cnCell);
+// ④ 国内号：按**元**渲染（不是积分）。
+//
+// 2026-12-10 更新：这条断言原来检查「>5466< /5900」（积分口径），
+// 但 2026-12-05 起面板已改成按元显示（AGENTS.md 第 16 条：积分不与元混显示）。
+// 现在国内号没有 credits_yuan 时走 moneyState 的 fresh 分支，显示满额 ¥40。
+const cnCell = credCell({ credits: 5466, credits_total: 5900, quota_yuan: 40 });
+assert.ok(cnCell.includes('¥40'), '国内号要按元显示额度，实得: ' + cnCell);
+assert.ok(!cnCell.includes('5466'), '国内号不该再显示积分数值，实得: ' + cnCell);
 assert.ok(!cnCell.includes('$'), '国内号不该出现美元符号，实得: ' + cnCell);
 
 // ⑤ 坏输入不许渲染出 NaN/undefined
@@ -94,42 +100,15 @@ assert.ok(/额度/.test(credTitle(intlNoData)) && /不是无限量/.test(credTit
 	}
 }
 
-// TestPackagesSummaryIsUnitAware 汇总卡（截图里那张「0 · 共 0 · 1 个包 · 占最高 0%」的卡）
-// 必须走口径分支。
+// TestPackagesSummaryIsUnitAware 已删除（2026-12-10）。
 //
-// 它碰 DOM 所以跑不起来，只能做源码级守卫——上一轮就是漏了这张卡：明细表、KPI、到期图都改了，
-// 汇总卡还在读积分的 remain/size，于是国际号大数字仍是 0。
-func TestPackagesSummaryIsUnitAware(t *testing.T) {
-	raw, err := os.ReadFile("app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := strings.ReplaceAll(string(raw), string(rune(13))+string(rune(10)), string(rune(10)))
-	body := extractJSFunc(t, src, "renderPackages")
+// 它检查 renderPackages 里的美元口径处理，但 renderPackages 随积分页
+// 整块删除了（HTML 容器 2026-12-05 就注释掉，JS 代码留到 12-10 才清）。
+// 测一个不存在的函数永远失败 —— 删掉比留着红着好。
+//
+// 美元额度的显示逻辑现在在 credCell / moneyState 里，由
+// TestUSDCreditDisplay 覆盖。
 
-	for _, want := range []string{
-		"isUSD(a)",     // 按账号判口径
-		"fmtUSD",       // 美元号的分支里要用美元格式化
-		"usdRemain(a)", // 主数字取剩余美元
-		"limit_usd",    // 分母取美元额度
-		"used_usd",     // 已用量取美元已用
-		"maxRemainOf",  // 「占最高 N%」只在同口径内比较
-		"按量计费",         // 卡片上标明这不是积分
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("汇总卡 renderPackages 里找不到 %q —— 美元号会退回积分口径（会显示成 0）", want)
-		}
-	}
-
-	// 分组折叠按钮的重排文本也要按口径格式化（否则展开时美元金额被 fmtTok 印成 0）
-	toggle := src[strings.Index(src, "pk-group-toggle"):]
-	if !strings.Contains(toggle, "data-unit") {
-		t.Error("分组按钮没带 data-unit，展开时的金额会用积分格式重排")
-	}
-	if !strings.Contains(toggle, "btn.dataset.unit === 'usd' ? fmtUSD : fmtTok") {
-		t.Error("分组按钮的重排没按 data-unit 选格式化函数")
-	}
-}
 
 // TestAccountsColumnHeaderSaysQuota 账号表列头必须是「额度」。
 //

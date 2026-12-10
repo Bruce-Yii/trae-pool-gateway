@@ -25,16 +25,7 @@ func TestUsageTokenUnits(t *testing.T) {
 	driver := `
 const assert = require('assert');
 let usageHours = '72';
-` + extractJSFunc(t, src, "fmtTok") + "\n" +
-		extractJSFunc(t, src, "fmtNum") + "\n" +
-		extractJSFunc(t, src, "fmtMs") + "\n" +
-		extractJSFunc(t, src, "fmtRate") + "\n" +
-		extractJSFunc(t, src, "fmtHit") + "\n" +
-		extractJSFunc(t, src, "fmtCredits") + "\n" +
-		extractJSFunc(t, src, "usMixBar") + "\n" +
-		extractJSFunc(t, src, "esc") + "\n" +
-		extractJSFunc(t, src, "usageCell") + "\n" +
-		extractJSFunc(t, src, "usRow") + `
+` + extractJSDeps(t, src, "usageCell", "usRow", "usCostCell", "fmtTok", "fmtNum", "fmtMs", "fmtRate", "fmtHit", "fmtCredits", "usMixBar", "esc") + `
 // 账号池「用量」列：token 要带单位，不能是裸千分位数
 const cell = usageCell({ requests: 528, total_tokens: 84300000, avg_latency_ms: 74700, avg_tokens_per_second: 53.9 });
 assert.ok(cell.includes('84.30M'), '用量列 token 未换算单位: ' + cell);

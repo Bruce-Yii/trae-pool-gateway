@@ -37,14 +37,22 @@ func TestSnapshotWindowAndTotals(t *testing.T) {
 	if tot.Requests != 3 || tot.Errors != 1 {
 		t.Fatalf("窗口内请求/失败 = %d/%d，期望 3/1", tot.Requests, tot.Errors)
 	}
-	if tot.PromptTokens != 31 || tot.CompletionTok != 11 || tot.TotalTokens != 42 {
-		t.Fatalf("token 汇总 = %d/%d/%d，期望 31/11/42", tot.PromptTokens, tot.CompletionTok, tot.TotalTokens)
+	// 2026-12-10 更新：失败请求的 token **不计入**汇总（R3x 补丁，官方计费只算成功）。
+	//
+	// 场景：u1 两条（10/5 成功 + 20/5 失败）、u2 一条（1/1 成功）
+	// 期望：只算成功 → prompt 10+1=11、completion 5+1=6、total 15+2=17
+	//
+	// 原断言 31/11/42 是**改补丁之前**的行为（失败也计入），
+	// 那会导致台账比官方账单高 14.2%~24.6%（docs/04-risk.md 有实测）。
+	if tot.PromptTokens != 11 || tot.CompletionTok != 6 || tot.TotalTokens != 17 {
+		t.Fatalf("token 汇总 = %d/%d/%d，期望 11/6/17（只算成功请求）", tot.PromptTokens, tot.CompletionTok, tot.TotalTokens)
 	}
 	// 加权均值： (100+300+10)/3，不是各桶均值的平均
 	if got := tot.AvgLatencyMs; got < 136.6 || got > 136.7 {
 		t.Fatalf("平均延迟 = %v，期望 136.67", got)
 	}
-	if len(win.ByAccount) != 2 || win.ByAccount[0].Key != "u1" || win.ByAccount[0].TotalTokens != 40 {
+	// 2026-12-10：u1 只算成功那条（10+5=15），失败那条（20/5）不计入。
+	if len(win.ByAccount) != 2 || win.ByAccount[0].Key != "u1" || win.ByAccount[0].TotalTokens != 15 {
 		t.Fatalf("按账号聚合 = %+v", win.ByAccount)
 	}
 	if win.ByAccount[0].Extra != "甲" {
@@ -55,7 +63,9 @@ func TestSnapshotWindowAndTotals(t *testing.T) {
 	}
 
 	all := r.Snapshot(0, nil)
-	if all.Totals.Requests != 4 || all.Totals.TotalTokens != 2040 {
+	// 2026-12-10：全部历史也只算成功请求。
+	// 窗口内 17（成功）+ 窗口外 1998（那条是成功）= 2015。原 2040 含了失败的 25。
+	if all.Totals.Requests != 4 || all.Totals.TotalTokens != 2015 {
 		t.Fatalf("全部历史 = %+v", all.Totals)
 	}
 }

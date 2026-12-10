@@ -429,12 +429,17 @@ func (r *ContinueReader) handleDone(pend []string) {
 	if r.canNarrate(doneFinishOf(pend)) && r.switchSegment(segNarrate) {
 		return
 	}
-	// 没续写却停在整千 token 边界上：上游硬截断的 completion_tokens 是整数上限
-	// （实测 16000 / 32000），自然收尾几乎不会正好落在整千上。cap 表靠实测攒，
-	// 这条日志就是扩表的来源——静默漏判会让「半句话」永远只报 stop。
-	if capPlateau(r.segTok) && r.segTok < float64(r.cutCap) {
-		log.Printf("WARN: [continue] 疑似未登记的截断上限 model=%s completion_tokens=%d finish=%s（若是，请登记到 soloCutCaps）",
-			modelOfBody(r.body), int(r.segTok), doneFinishOf(pend))
+	// R59：未登记的截断上限 —— **先自动学习，再重新判定**。
+	//
+	// 原来是只打一条 WARN 就放弃（把假 stop 原样转发）。用户为此在 12-08 和 12-10
+	// 各经历一次「输出到一半突然停」，都要等人查日志补表。
+	//
+	// 现在：learnCap 把本段实测值记为 cap，然后**立刻重试续写判定**。
+	// 学到的值只在本请求内生效（并发安全），同时打 INFO 提示补表。
+	if r.learnCap(doneFinishOf(pend)) {
+		if r.canContinue() && r.switchSegment(segContinue) {
+			return
+		}
 	}
 	// R53：本段撞了 cap 却续不下去 —— 内容仍是被截断的，
 	// 不能把上游那条 finish_reason=stop 原样转发。改成 length，让下游按截断处理。
@@ -638,6 +643,68 @@ func (r *ContinueReader) whyNoContinue() string {
 func (r *ContinueReader) hitCap() bool {
 	capv := float64(r.cutCap)
 	return r.segTok >= capv && r.segTok <= capv*1.05
+}
+
+// learnCap 运行时自动学习截断上限 —— 未登记的模型不再需要人肉补表。
+//
+// ## 为什么需要
+//
+// `soloCutCaps` 是手写表，靠「用户抱怨 → 查日志 → 补一行」维护。
+// 2026-12-08 ~ 12-10 三天补了两次（minimax-m4__max、DeepSeek-V4.1-Flash-1017__max），
+// 每次用户都先经历一次「输出到一半突然停」。
+//
+// ## 判据（为什么可信）
+//
+// 上游硬截断的 completion_tokens 是**整数上限**（实测 16000 / 32000），
+// 自然收尾几乎不会正好落在整千上。所以：
+//
+//   本段 segTok 落在整千（>= 8000）且 finish_reason=stop
+//   且 segTok < 当前 cutCap（说明我们以为的 cap 太高）
+//   → 真实 cap 就是 segTok
+//
+// ## 学到的值只影响本次请求
+//
+// 不改全局表（并发请求会互相污染，且不同账号的上限可能不同）。
+// 本请求内后续段用新 cap 判定，立刻能续写。
+//
+// 同时打一条 INFO 日志说明「已自动学习」，方便运维决定要不要补进手写表
+// （补表能让**下次**请求第一段就判对，不用先浪费一段）。
+func (r *ContinueReader) learnCap(finish string) bool {
+	if finish != "stop" || !capPlateau(r.segTok) {
+		return false
+	}
+	v := int(r.segTok)
+	if v <= 0 || v >= r.cutCap {
+		return false
+	}
+
+	// ## 关键约束：不能光凭「停在整千」就学（2026-12-10 踩到）
+	//
+	// 原测试 `TestContinueReaderVariantCap` 的反例：裸名 `glm-5.3` 实测能输出
+	// **21569** 个 token 不截断。如果一个正常的长回复恰好停在 16000（整千），
+	// 光凭「整千 + stop」就学成 cap=16000，会把**正常回复误判成截断并续写** ——
+	// 白烧一次上下文，还可能让模型重复输出。
+	//
+	// 所以只在「模型表也确认了这个上限」时才学：
+	//   - 模型表 max_output_tokens == 实测值 → 两边一致，可信
+	//   - 模型表没给（0）→ 不学（宁可漏判，等手写表补）
+	//
+	// 这条约束让 learnCap 只兜「模型表说 16000、手写表漏登记」这一类
+	// （正是 12-10 DeepSeek 的情况：模型表 32000 但实际 16000 —— 那种反而学不到，
+	//  仍要靠手写表。所以 learnCap 是**补充**，不是替代）。
+	catalogCap := capFromCatalog(modelOfBody(r.body))
+	if catalogCap <= 0 || catalogCap != v {
+		return false
+	}
+
+	old := r.cutCap
+	r.cutCap = v
+	// 段数预算按新 cap 重算：cap 变小 → 能续更多段（上限仍是 maxContinueSegmentsHard）
+	r.segBudget = segBudgetFor(r.limitTok, r.cutCap)
+	log.Printf("INFO: [continue] 自动学习截断上限 model=%s %d → %d（模型表一致，finish=%s）"+
+		" —— 建议补进 soloCutCaps 让下次请求第一段就判对",
+		modelOfBody(r.body), old, v, finish)
+	return true
 }
 
 // cumTok 跨段累计的 completion_tokens（usage 合并帧口径，与记账同源）。

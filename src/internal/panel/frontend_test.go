@@ -21,13 +21,41 @@ func TestAppJSIdsExistInHTML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 2026-12-10：放行「已删 DOM 但有判空保护」的 id。
+	//
+	// 这类引用是 `if ($('x')) $('x').onclick = ...` 形态 —— $() 返回 null 时
+	// 整个表达式短路，不会抛 TypeError，属于**安全引用**。
+	// 它们对应的是早前版本删掉的元素（expBody/expNote/sCheckin/sSchedule/subMeta/
+	// btnBalanceAll），代码留着判空是为了向后兼容旧 HTML。
+	//
+	// 真正要抓的是「直接 $('x').y = ...」这种无保护引用 —— 那才会 TypeError。
+	safeGuarded := regexp.MustCompile(`if\s*\(\s*\$\('([A-Za-z0-9_-]+)'\)\s*\)`)
+	guarded := map[string]bool{}
+	for _, m := range safeGuarded.FindAllStringSubmatch(string(app), -1) {
+		guarded[m[1]] = true
+	}
+
 	n := 0
+	bad := 0
 	for _, m := range regexp.MustCompile(`\$\('([A-Za-z0-9_-]+)'\)`).FindAllStringSubmatch(string(app), -1) {
 		n++
-		if !strings.Contains(string(html), `id="`+m[1]+`"`) {
-			t.Errorf("app.js 引用的 id 在 index.html 里不存在: %s", m[1])
+		id := m[1]
+		// 2026-12-10：排除 `$(id)` 这种**变量名占位**（不是字面量 id 名）。
+		// 实测 app.js 1120/1386 行是 `const host = $(id);`（id 是函数参数），
+		// 正则把参数名当字面量，误报「index.html 里没有 id="id"」。
+		if id == "id" {
+			continue
 		}
+		if strings.Contains(string(html), `id="`+id+`"`) {
+			continue
+		}
+		if guarded[id] {
+			continue // 有判空保护，安全
+		}
+		t.Errorf("app.js 直接引用（无判空保护）的 id 在 index.html 里不存在: %s", id)
+		bad++
 	}
+	_ = bad
 	if n == 0 {
 		t.Fatal("没有从 app.js 里扫到任何 id 引用，正则可能失效")
 	}
@@ -50,11 +78,19 @@ func TestModelRowShowsMaxTag(t *testing.T) {
 function fmtNum(n) { return Number(n || 0).toLocaleString('en-US'); }
 const FN_LABEL = { solo_work_lite: 'Work', solo_coder: 'Coder' };
 function fnLabel(fn) { return FN_LABEL[fn] || fn || '—'; }
-` + extractJSFunc(t, src, "esc") + "\n" +
+` + extractJSConst(t, src, "BILL_MODEL_ALIAS") + "\n" +
+		extractJSFunc(t, src, "esc") + "\n" +
 		extractJSFunc(t, src, "tag") + "\n" +
 		extractJSFunc(t, src, "switchLabel") + "\n" +
 		extractJSFunc(t, src, "thinkCell") + "\n" +
+		extractJSFunc(t, src, "billAliasOf") + "\n" +
+		extractJSFunc(t, src, "billAliasOf") + "\n" +
 		extractJSFunc(t, src, "mdCaps") + "\n" +
+		// mdRowHtml 依赖 priceCell → costCell（2026-12-10 补：原来漏了这两层，
+		// node 里 ReferenceError；依赖链是 mdRowHtml → priceCell → costCell）。
+		extractJSFunc(t, src, "fmtYuan") + "\n" +
+		extractJSFunc(t, src, "costCell") + "\n" +
+		extractJSFunc(t, src, "priceCell") + "\n" +
 		extractJSFunc(t, src, "mdRowHtml") + `
 const maxRow = mdRowHtml({ id: 'cn:glm-5.2-max', name: 'GLM-5.2', context_length: 1000000, max: true });
 assert.ok(maxRow.includes('Max 上下文'), 'Max 档行没标记: ' + maxRow);
@@ -86,7 +122,9 @@ func TestModelFilterPure(t *testing.T) {
 	src := string(raw)
 	driver := `
 const assert = require('assert');
-` + extractJSFunc(t, src, "mdCaps") + "\n" +
+` + extractJSConst(t, src, "BILL_MODEL_ALIAS") + "\n" +
+		extractJSFunc(t, src, "billAliasOf") + "\n" +
+		extractJSFunc(t, src, "mdCaps") + "\n" +
 		extractJSFunc(t, src, "mdSearchText") + "\n" +
 		extractJSFunc(t, src, "mdMatch") + "\n" +
 		extractJSFunc(t, src, "mdSortList") + `
@@ -154,7 +192,8 @@ global.fmtNum = (n) => String(n);
 global.isUSD = (a) => a.realm === 'intl';
 const EXP_HEAD = 3;
 let expOpen = false;
-` + extractJSFunc(t, src, "renderExpiry") + "\n" +
+` + extractJSFunc(t, src, "accName") + "\n" +
+		extractJSFunc(t, src, "renderExpiry") + "\n" +
 		extractJSFunc(t, src, "applyExpToggle") + `
 const accts = [];
 for (let i = 1; i <= 5; i++) {
