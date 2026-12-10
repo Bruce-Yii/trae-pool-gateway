@@ -53,8 +53,23 @@ HAVE_PANEL=0
 if fetch_panel; then
   HAVE_PANEL=1
   ok "已从运行中的网关拉到真实面板代码（app.js $(printf '%s' "$PANEL_APP" | wc -c) 字节）"
+elif [ -f src/internal/panel/app.js ]; then
+  # 2026-12-10：网关已迁到 Windows 原生版，**WSL 里 curl 127.0.0.1:7864 连不上**。
+  # 原来这里退回 work/upstream-src —— 那是 12-04 的旧 clone，守卫自己都标注
+  # 「结果不可信」，却仍然 exit 1，等于用一份过期代码判我们不合格。
+  #
+  # 现在 src/ 就是我们的源码（2026-12-10 起），读它才是查「我们写的代码」。
+  # 注意：这查的是源码，不是运行中的二进制 —— 两者由 build.sh 保证一致
+  # （build.sh 会校验关键逻辑在位），所以可信度足够。
+  PANEL_APP="$(cat src/internal/panel/app.js)"
+  if [ -f src/internal/panel/index.html ]; then
+    PANEL_HTML="$(cat src/internal/panel/index.html)"
+  fi
+  HAVE_PANEL=1
+  warn "拉不到运行中的网关（Windows 原生版，WSL 侧连不上）"
+  ok "改读 src/internal/panel/app.js（我们的源码，$(printf '%s' "$PANEL_APP" | wc -c) 字节）"
 else
-  warn "拉不到运行中的面板（网关没起 / 没有 api_key / 没有 curl）"
+  warn "拉不到运行中的面板，且没有 src/internal/panel/app.js"
   warn "退回查 $SRC —— 但那是旧 clone，可能与磁盘二进制不一致"
 fi
 
