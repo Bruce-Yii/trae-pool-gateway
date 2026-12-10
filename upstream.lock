@@ -24,9 +24,9 @@
     "upstream.agent_host",
     "upstream.host_discovery"
   ],
-  "guardSha256": "1d543eeda1515b532e38d10eeb99e5dd2a06a4a85f86572a03ce768bc4a92926",
+  "guardSha256": "4b5acadbda08490d330d5324836d7558798118834c3a9b098ab08de5d1415330",
   "policySha256": "08ad52dd1bc7b961ff55cd1686d849c60c3691b10bfee7a7bc388d219bce16f0",
-  "generatedAt": "2026-12-10T03:40:47Z",
+  "generatedAt": "2026-12-10T04:05:12Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",

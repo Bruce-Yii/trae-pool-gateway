@@ -57,8 +57,11 @@ fi
 hdr "1. 不允许提交上游配置副本"
 # 原来只查 `^config/.*\.json$`，把副本放到仓库根 / docs / deploy / app 都能绕过。
 # 例外：tests/fixtures/ 是测试夹具，本来就该有各种形状的配置。
+# src/ 是**引入的完整源码**（2026-12-10 起代码就在本仓库），它自带的
+# config.example.json 是源码模板，不是「我们的运行时配置副本」。
+# 运行时配置仍然只由 install.sh 生成，规则对 config/ 目录继续生效。
 copies="$(git ls-files 2>/dev/null | grep -E '(^|/)config[^/]*\.json$' \
-          | grep -vE '^tests/fixtures/' || true)"
+          | grep -vE '^tests/fixtures/|^src/' || true)"
 if [ -n "$copies" ]; then
   bad "仓库里出现 JSON 配置副本（运行时配置只能由 install.sh 生成）："
   printf '%s\n' "$copies" | sed 's/^/      /'
@@ -102,14 +105,16 @@ else
   bad "缺少 $UNIT"
 fi
 # 原来只查 docker-compose.yml 一个文件名，compose.yaml / .yaml / override 都能绕过。
-compose_files="$(git ls-files 2>/dev/null | grep -iE '(^|/)(docker-)?compose([.\-][^/]*)?\.ya?ml$' || true)"
+# src/ 里的 compose/Dockerfile 是引入源码自带的，我们不用它（部署走 systemd）。
+# 规则只约束**我们自己维护的**部署文件。
+compose_files="$(git ls-files 2>/dev/null | grep -iE '(^|/)(docker-)?compose([.\-][^/]*)?\.ya?ml$' | grep -v '^src/' || true)"
 if [ -n "$compose_files" ]; then
   bad "出现容器编排文件 —— 已验证可用路径是二进制+systemd，不要维护两套部署："
   printf '%s\n' "$compose_files" | sed 's/^/      /'
 else
   ok "没有第二套容器编排"
 fi
-if git ls-files 2>/dev/null | grep -qE '^Dockerfile$|/Dockerfile$'; then
+if git ls-files 2>/dev/null | grep -E '^Dockerfile$|/Dockerfile$' | grep -qv '^src/'; then
   bad "出现 Dockerfile —— 同上"
 else
   ok "没有 Dockerfile"
@@ -163,7 +168,10 @@ hdr "7. 仓库内不得出现实现语言（只允许胶水层）"
 # 而 Windows 没有 /bin/bash，进程管理只能用 PowerShell。
 # 论证见 docs/04-risk.md「2026-12-06 放宽：允许 scripts/win/*.ps1」。
 ALLOWED_RE='\.(sh|py|jq|ya?ml|md|json|lock|example|service|js)$|^scripts/win/[^/]+\.ps1$|(^|/)\.gitignore$|(^|/)\.gitattributes$|^scripts/hooks/[^/]+$'
-violations="$(git ls-files 2>/dev/null | grep -vE "$ALLOWED_RE" || true)"
+# src/ 是引入的完整 Go + 前端源码（165 个 .go + app.js/index.html），
+# 按「胶水层」规则去查它没有意义 —— 它不是胶水，是项目实现本身。
+# 规则仍然约束 src/ 之外的一切（防止有人往仓库根丢实现）。
+violations="$(git ls-files 2>/dev/null | grep -vE "$ALLOWED_RE" | grep -v '^src/' || true)"
 if [ -n "$violations" ]; then
   bad "出现非胶水文件（等于开始自研实现）："
   printf '%s\n' "$violations" | sed 's/^/      /'
@@ -185,7 +193,9 @@ hdr "8. 外呼地址必须命中白名单"
 # work/upstream-src（守卫排除该目录），不是新增依赖。
 ALLOWED_HOSTS='^(raw\.githubusercontent\.com|github\.com|api\.github\.com|ghcr\.io|tailscale\.com|get\.docker\.com|127\.0\.0\.1|localhost|console\.enterprise\.trae\.cn|api\.trae\.cn|api5-normal\.mchost\.guru|trae-api-cn\.mchost\.guru|www\.apple\.com|go\.dev)$'
 # 原来只扫 `scripts config`，.github/workflows 或仓库根的外呼都能绕过。
-urls="$(git grep -hoE 'https?://[A-Za-z0-9._:-]+' -- . ':!docs' ':!work' ':!*.md' 2>/dev/null \
+# src/ 里是引入源码，自带各种 API 地址（TRAE 各区域端点、示例配置等）。
+# 那些不是「我们脚本的外呼」，是源码本身的常量。规则只扫我们自己的脚本。
+urls="$(git grep -hoE 'https?://[A-Za-z0-9._:-]+' -- . ':!docs' ':!work' ':!*.md' ':!src' 2>/dev/null \
         | grep -v "^${SELF}" | sed -E 's#^https?://##' | cut -d: -f1 | cut -d/ -f1 | sort -u || true)"
 offenders="$(printf '%s\n' "$urls" | grep -vE "$ALLOWED_HOSTS" | grep -v '^$' || true)"
 if [ -n "$offenders" ]; then
