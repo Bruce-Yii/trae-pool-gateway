@@ -309,7 +309,7 @@ fi
 hdr "S10 backup.sh 缺关键文件时拒绝出包，且不留含凭证的残包"
 new_sandbox; SB10="$_SB"
 mkdir -p "$SB10/auths" "$SB10/data"
-printf '{"userId":"440287232"}\n' > "$SB10/auths/trae-440287232.json"
+printf '{"userId":"440000000"}\n' > "$SB10/auths/trae-440000000.json"
 printf 'log\n' > "$SB10/data/tw2api.log"
 # config/config.json 故意缺失：这是"最需要备份"的时刻（Key 轮换 / 误删）
 out="$(cd "$SB10" && bash scripts/backup.sh 2>&1)"; rc=$?
@@ -325,7 +325,7 @@ printf '{"api_key":"k","listen":"127.0.0.1:%s"}\n' "$TW2API_PORT" > "$SB10/confi
 pkg="$(ls -1t "$SB10"/backups/trae-pool-*.tar.gz 2>/dev/null | head -1)"
 mode="$(stat -c '%a' "$pkg" 2>/dev/null || stat -f '%Lp' "$pkg" 2>/dev/null || echo '')"
 if [ "$rc" -eq 0 ] && [ -n "$pkg" ] && [ "$mode" = "600" ] \
-   && tar tzf "$pkg" 2>/dev/null | grep -q 'auths/trae-440287232.json'; then
+   && tar tzf "$pkg" 2>/dev/null | grep -q 'auths/trae-440000000.json'; then
   ok "完整时出包成功，权限 600，含真实凭证"
 else
   no "S10 正向失败 rc=$rc mode=$mode"

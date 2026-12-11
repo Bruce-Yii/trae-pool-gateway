@@ -135,9 +135,41 @@ bash scripts/build-patched.sh --windows
 ### 第 4 步：注册看门狗（可选但建议）
 
 ```powershell
+# 先 cd 到项目根，用当前路径注册（不要硬编码绝对路径，换目录就失效）
+$wd = Join-Path (Get-Location) "scripts\win\watchdog.ps1"
 schtasks /Create /TN "tw2api-watchdog" /SC ONSTART /RL HIGHEST `
-  /TR "powershell -WindowStyle Hidden -File 'D:\12412\dsh工作区\projects\trae-pool-gateway\scripts\win\watchdog.ps1'" /F
+  /TR "powershell -WindowStyle Hidden -File `"$wd`"" /F
 ```
+
+> **注意**：`watchdog.ps1 -Install` 会做同样的事（推荐用它，省得手抄）。
+
+```powershell
+.\scripts\win\watchdog.ps1 -Install
+```
+
+## 四之二、补号（2026-12-11 新增）
+
+网关启动时**一次性加载 `auths/`**，没有热加载接口。补号后必须重启。
+
+```powershell
+# 从 550 号表倒序补（自动跳过已入池的）
+.\scripts\win\refill.ps1 -Count 20
+
+# 只看会补哪些，不实际登录
+.\scripts\win\refill.ps1 -Count 5 -DryRun
+
+# 重启加载新号
+.\scripts\win\stop.ps1; .\scripts\win\start.ps1
+```
+
+**脚本行为**：
+- 读 `D:\12412\Documents\TRAE 账号领取表 - Sheet1.csv`（可用 `-Sheet` 改）
+- 从表里**倒序**取未入池的号（尾部优先）
+- 登录 → 校验隐私模式必须为 true → 写 `auths/trae-<uid>.json`
+- 每个号约 15-20 秒
+
+**加号后池子上限**：`scripts/pool-guard.sh` 默认硬上限 100。要更多号先改
+`docs/04-risk.md` 的论证，再改 `TRAE_POOL_MAX`。
 
 ## 五、回滚
 

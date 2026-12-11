@@ -21,7 +21,7 @@
   补多少个，默认 20。
 
 .PARAMETER Sheet
-  550 号表路径，默认 D:\12412\Documents\TRAE 账号领取表 - Sheet1.csv
+  550 号表路径，默认 $BILL_DIR\TRAE 账号领取表 - Sheet1.csv
 
 .PARAMETER DryRun
   只列出会补哪些号，不实际登录。
@@ -33,14 +33,14 @@
 [CmdletBinding()]
 param(
   [int]$Count = 20,
-  [string]$Sheet = "D:\12412\Documents\TRAE 账号领取表 - Sheet1.csv",
+  [string]$Sheet = "$BILL_DIR\TRAE 账号领取表 - Sheet1.csv",
   [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not (Test-Path (Join-Path $Root "config\config.json"))) {
-  $Root = "D:\12412\dsh工作区\projects\trae-pool-gateway"
+  $Root = "$PROJECT_ROOT"
 }
 Set-Location $Root
 

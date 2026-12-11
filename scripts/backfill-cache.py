@@ -54,7 +54,7 @@ AUTHS = os.path.join(ROOT, "auths")
 # 用环境变量覆盖：TRAE_BILL_DIR
 BILL_DIR = os.environ.get("TRAE_BILL_DIR")
 if not BILL_DIR:
-    for cand in (r"D:\12412\Documents", "/mnt/d/12412/Documents"):
+    for cand in (r"$BILL_DIR", "$BILL_DIR"):
         if os.path.isdir(cand):
             BILL_DIR = cand
             break

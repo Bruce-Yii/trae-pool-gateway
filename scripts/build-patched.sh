@@ -3245,8 +3245,8 @@ sub("internal/panel/app.js", '''    const d = await api('usage?hours=' + encodeU
 
 # ── R33 账号昵称兜底：nickname 为空时从邮箱提数字
 #
-# 2026-12-05 事故：后 10 个号导入时 nickname 写成空串，面板显示 440290048，
-# 用户拿着 TRAE 后台的邮箱（team011138@yiqiai.tech）根本找不到对应号。
+# 2026-12-05 事故：后 10 个号导入时 nickname 写成空串，面板显示 440000000，
+# 用户拿着 TRAE 后台的邮箱（team000000@example.com）根本找不到对应号。
 #
 # 三道防护，这是第三道（前两道：导入脚本抛错 + pool-guard 检查）。
 # 面板侧必须在数据已经坏了的情况下也能显示可读名字 —— 否则守卫漏一次，
@@ -3296,7 +3296,7 @@ sub("internal/panel/panel.go", '''	QuotaYuan   float64  `json:"quota_yuan,omitem
     '''	QuotaYuan   float64  `json:"quota_yuan,omitempty"`
 	// Email 账号邮箱，**只给前端做昵称兜底**（不带任何凭证）。
 	// nickname 为空时显示邮箱里的数字（team011138@ → 11138），而不是一串 uid。
-	// 2026-12-05：10 个号的 nickname 是空串，面板只显示 440290048，人认不出。
+	// 2026-12-05：10 个号的 nickname 是空串，面板只显示 440000000，人认不出。
 	Email string `json:"email,omitempty"`
 }''', "R33b accountRow 加 Email")
 
@@ -3310,7 +3310,7 @@ sub("internal/panel/panel.go", '''		if a := p.cfg.Pool.AuthByUID(st.UID); a != n
 sub("internal/panel/app.js", '''function renderAccounts(list) {''',
     '''// accName 账号显示名：nickname → 邮箱数字 → uid 前 8 位。
 //
-// 2026-12-05 后 10 个号导入时 nickname 是空串，面板显示 440290048 ——
+// 2026-12-05 后 10 个号导入时 nickname 是空串，面板显示 440000000 ——
 // 用户拿着 TRAE 后台的邮箱完全对不上。邮箱里的数字（11138）才是人能认的标识。
 // 永远不返回完整 uid（太长，扫一眼分不出谁是谁）。
 function accName(a) {

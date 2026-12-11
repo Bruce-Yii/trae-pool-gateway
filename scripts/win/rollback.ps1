@@ -22,6 +22,22 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# ── WSL 检测（2026-12-11）─────────────────────────────────────────────
+# 这个脚本是「从 WSL 版迁移」用的，需要本机装过 WSL。
+# 全新部署（朋友拿到仓库直接跑）用不到它 —— 用 scripts\win\start.ps1。
+$wslCmd = Get-Command wsl -ErrorAction SilentlyContinue
+if (-not $wslCmd) {
+  Write-Host "==> 本机没有 WSL，这个脚本用不上。" -ForegroundColor Yellow
+  Write-Host ""
+  Write-Host "    这个脚本的作用是「从 WSL 版迁移到 Windows 原生版」。"
+  Write-Host "    全新部署不需要迁移，直接用："
+  Write-Host ""
+  Write-Host "        .\scripts\win\start.ps1"
+  Write-Host ""
+  exit 0
+}
+# ────────────────────────────────────────────────────────────────────
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $Root
 
@@ -56,7 +72,7 @@ if ($RestoreState -and $latestBak) {
 
 # ── 3. 起 WSL 版 ───────────────────────────────────────────────────
 Say "启动 WSL 版"
-wsl -e bash -lc "cd '/mnt/d/12412/dsh工作区/projects/trae-pool-gateway' && bash scripts/start-all.sh" 2>&1 | ForEach-Object { Say "  $_" }
+wsl -e bash -lc "cd '$PROJECT_ROOT' && bash scripts/start-all.sh" 2>&1 | ForEach-Object { Say "  $_" }
 
 # ── 4. 验收 ────────────────────────────────────────────────────────
 Say "验收：从 Windows 侧打真实请求（AGENTS.md 第 13 条）"
@@ -78,5 +94,5 @@ if ($ok) {
 }
 
 Say "回滚后仍不通 —— 需要人工介入" -ForegroundColor Red
-Say "  wsl -e bash -lc 'cd /mnt/d/12412/dsh工作区/projects/trae-pool-gateway && bash scripts/start-all.sh --status'"
+Say "  wsl -e bash -lc 'cd $PROJECT_ROOT && bash scripts/start-all.sh --status'"
 exit 1

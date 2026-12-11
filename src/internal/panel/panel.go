@@ -230,7 +230,7 @@ type accountRow struct {
 	QuotaYuan   float64  `json:"quota_yuan,omitempty"`
 	// Email 账号邮箱，**只给前端做昵称兜底**（不带任何凭证）。
 	// nickname 为空时显示邮箱里的数字（team011138@ → 11138），而不是一串 uid。
-	// 2026-12-05：10 个号的 nickname 是空串，面板只显示 440290048，人认不出。
+	// 2026-12-05：10 个号的 nickname 是空串，面板只显示 440000000，人认不出。
 	Email string `json:"email,omitempty"`
 }
 

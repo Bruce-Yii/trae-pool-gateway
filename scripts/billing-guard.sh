@@ -85,12 +85,12 @@ else
   # 账单不在就明说没查，不假装查过
   BILL_DIR="${TRAE_BILL_DIR:-}"
   if [ -z "$BILL_DIR" ]; then
-    for c in "/mnt/d/12412/Documents" "D:/12412/Documents"; do
+    for c in "$BILL_DIR" "$BILL_DIR"; do
       [ -d "$c" ] && { BILL_DIR="$c"; break; }
     done
   fi
   if [ -z "$BILL_DIR" ] || ! ls "$BILL_DIR"/个人用量明细_*.xlsx >/dev/null 2>&1; then
-    warn "找不到官方账单（TRAE_BILL_DIR 或 D:\\12412\\Documents）—— 跳过对账"
+    warn "找不到官方账单（TRAE_BILL_DIR 或 $BILL_DIR）—— 跳过对账"
     warn "对账是唯一能发现「金额算错」的手段，跳过等于没检查"
   else
     if out="$(python3 scripts/reconcile.py 2>&1)"; then

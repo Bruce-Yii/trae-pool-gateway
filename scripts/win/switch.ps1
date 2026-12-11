@@ -27,6 +27,22 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# ── WSL 检测（2026-12-11）─────────────────────────────────────────────
+# 这个脚本是「从 WSL 版迁移」用的，需要本机装过 WSL。
+# 全新部署（朋友拿到仓库直接跑）用不到它 —— 用 scripts\win\start.ps1。
+$wslCmd = Get-Command wsl -ErrorAction SilentlyContinue
+if (-not $wslCmd) {
+  Write-Host "==> 本机没有 WSL，这个脚本用不上。" -ForegroundColor Yellow
+  Write-Host ""
+  Write-Host "    这个脚本的作用是「从 WSL 版迁移到 Windows 原生版」。"
+  Write-Host "    全新部署不需要迁移，直接用："
+  Write-Host ""
+  Write-Host "        .\scripts\win\start.ps1"
+  Write-Host ""
+  exit 0
+}
+# ────────────────────────────────────────────────────────────────────
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location $Root
 
@@ -78,7 +94,7 @@ Say "  完成"
 
 # ── 3. 停 WSL 版 ───────────────────────────────────────────────────
 Say "停 WSL 版（网关 + 快照 + 看门狗 + 7865 中继）"
-wsl -e bash -lc "cd '/mnt/d/12412/dsh工作区/projects/trae-pool-gateway' && bash scripts/start-all.sh --stop" 2>&1 | Out-Null
+wsl -e bash -lc "cd '$PROJECT_ROOT' && bash scripts/start-all.sh --stop" 2>&1 | Out-Null
 # watchdog.sh 是独立进程，start-all 不管它
 wsl -e bash -lc "pkill -f 'scripts/watchdog.sh' 2>/dev/null; pkill -f 'port-alias.py' 2>/dev/null; true" 2>&1 | Out-Null
 Start-Sleep -Seconds 3

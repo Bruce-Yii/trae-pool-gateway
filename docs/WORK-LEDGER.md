@@ -954,8 +954,8 @@ R35 修复前 TRAE 把 `glm-5.4` 路由到豆包，那 788 次调用实际按豆
 TRAE 回调里昵称在 `userInfo.UserInfo.Name`：
 
 ```json
-"UserInfo": { "UserID": "440287232", "Name": "11125",
-              "Email": "team011125@yiqiai.tech", ... }
+"UserInfo": { "UserID": "440000000", "Name": "11125",
+              "Email": "team000000@example.com", ... }
 ```
 
 我的脚本取的是：
@@ -1618,7 +1618,7 @@ console 返回 4220/4001（额度用完）
 
 实测：
 ```
-2026/12/05 15:05:39 R42 流内额度错误 uid=440287232 model=DeepSeek-V4.1-Flash-1017 code=4220
+2026/12/05 15:05:39 R42 流内额度错误 uid=440000000 model=DeepSeek-V4.1-Flash-1017 code=4220
                       → 切 api5-normal + 摘 config_name 走积分通道重发
 2026/12/05 15:05:41 | #001 | cn:DeepSeek-V4.1-Flash-1017 | 11125 | 200 | out=success
 ```

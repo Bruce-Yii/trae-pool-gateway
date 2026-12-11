@@ -8,7 +8,8 @@
 
 | 要做什么 | 看这里 |
 |---|---|
-| 第一次部署 | [`docs/02-deploy.md`](docs/02-deploy.md) → 按机器选：[云服务器](docs/02a-deploy-server.md) / [笔记本](docs/02b-deploy-laptop.md) / [Mac mini](docs/02c-deploy-mac.md) |
+| **Windows 部署（当前生产形态）** | [`docs/14-windows-native.md`](docs/14-windows-native.md) —— 不依赖 WSL，`scripts\win\start.ps1` |
+| 第一次部署（Linux 路线） | [`docs/02-deploy.md`](docs/02-deploy.md) → 按机器选：[云服务器](docs/02a-deploy-server.md) / [笔记本](docs/02b-deploy-laptop.md) / [Mac mini](docs/02c-deploy-mac.md) |
 | 客户端接上来 | [`docs/10-clients.md`](docs/10-clients.md)（Cherry / Cline / Claude Code / Codex / DSH / curl） |
 | 报错排查 | [`docs/11-troubleshooting.md`](docs/11-troubleshooting.md)（按状态码与现象索引） |
 | 日常运维 | [`docs/05-runbook.md`](docs/05-runbook.md)、[`docs/07-local-operation.md`](docs/07-local-operation.md) |
@@ -149,6 +150,42 @@ git push --no-verify                # 紧急时跳过（不建议）
 ---
 
 ## 快速开始
+
+### Windows（当前生产形态，不依赖 WSL）
+
+前提：Windows 10 1809+ / Windows 11，一台能 24h 开着的机器。
+
+```powershell
+# 1. 编译（需要 Go 1.22+；产物 app\tw2api.exe）
+bash scripts/build.sh --windows
+
+# 2. 起服务（自动生成 api_key、建目录、等 /healthz）
+.\scripts\win\start.ps1
+
+# 3. 注册看门狗（30s 探活，3 次失败自动重启）
+.\scripts\win\watchdog.ps1 -Install
+
+# 4. 加号（从 550 号表倒序补，自动跳过已入池的）
+.\scripts\win\refill.ps1 -Count 20
+
+# 5. 重启加载新号
+.\scripts\win\stop.ps1; .\scripts\win\start.ps1
+```
+
+**注意**：`app\tw2api.exe` 是**启动时一次性加载 `auths/`** 的，加号后必须重启。
+没有热加载接口。
+
+验收（必须在 Windows 侧做，WSL 里 200 不算）：
+
+```powershell
+(Invoke-WebRequest "http://127.0.0.1:7864/healthz" -TimeoutSec 8 -UseBasicParsing).StatusCode
+```
+
+面板：<http://127.0.0.1:7864/panel/>
+
+完整步骤、数据共享、回滚见 [`docs/14-windows-native.md`](docs/14-windows-native.md)。
+
+### Linux（云服务器 / 笔记本 / Mac mini）
 
 前提：一台能 24h 开着的 Linux 小主机（Debian/Ubuntu），家里宽带。**不需要 Docker。**
 

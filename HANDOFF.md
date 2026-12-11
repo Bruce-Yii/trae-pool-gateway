@@ -108,8 +108,8 @@ npm install
 # 2. 准备 CSV：每行「邮箱,密码」，# 开头是注释
 cat > accounts.csv <<'CSV'
 # 企业号清单
-team011125@yiqiai.tech,你的密码
-team011126@yiqiai.tech,你的密码
+team000000@example.com,你的密码
+team000000@example.com,你的密码
 CSV
 chmod 600 accounts.csv        # 里面有明文密码，权限收紧
 

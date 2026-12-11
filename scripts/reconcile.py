@@ -43,7 +43,7 @@ AUTHS = os.path.join(ROOT, "auths")
 
 BILL_DIR = os.environ.get("TRAE_BILL_DIR")
 if not BILL_DIR:
-    for cand in (r"D:\12412\Documents", "/mnt/d/12412/Documents"):
+    for cand in (r"$BILL_DIR", "$BILL_DIR"):
         if os.path.isdir(cand):
             BILL_DIR = cand
             break
@@ -166,7 +166,7 @@ def main():
     args = ap.parse_args()
 
     if not BILL_DIR or not os.path.isdir(BILL_DIR):
-        sys.exit("找不到官方账单目录。设 TRAE_BILL_DIR 环境变量，或把账单放到 %s" % r"D:\12412\Documents")
+        sys.exit("找不到官方账单目录。设 TRAE_BILL_DIR 环境变量，或把账单放到 %s" % r"$BILL_DIR")
 
     uid_of = {v: k for k, v in load_uid_map().items()}
     ledger = load_ledger()

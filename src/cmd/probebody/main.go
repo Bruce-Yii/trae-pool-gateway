@@ -4,7 +4,7 @@
 // uTLS Chrome_133 三种都能通），所以差异一定在请求内容本身。
 //
 // 用法（在 work/upstream-src 下）：
-//   go run ./cmd/probebody ../../auths/trae-440287232.json "DeepSeek-V4.1-Flash-1017"
+//   go run ./cmd/probebody ../../auths/trae-440000000.json "DeepSeek-V4.1-Flash-1017"
 package main
 
 import (

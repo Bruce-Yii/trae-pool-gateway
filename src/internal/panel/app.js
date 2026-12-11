@@ -499,7 +499,7 @@ function bindAccSortHeader() {
 
 // accName 账号显示名：nickname → 邮箱数字 → uid 前 8 位。
 //
-// 2026-12-05 后 10 个号导入时 nickname 是空串，面板显示 440290048 ——
+// 2026-12-05 后 10 个号导入时 nickname 是空串，面板显示 440000000 ——
 // 用户拿着 TRAE 后台的邮箱完全对不上。邮箱里的数字（11138）才是人能认的标识。
 // 永远不返回完整 uid（太长，扫一眼分不出谁是谁）。
 function accName(a) {
