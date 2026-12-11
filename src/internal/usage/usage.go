@@ -593,6 +593,33 @@ func (r *Recorder) Snapshot(hours int, nicks map[string]string) Snapshot {
 		}
 	}
 
+	// 2026-12-11 修：窗口内没有调用、但历史上有消费的账号，必须也出现在 ByAccount 里。
+	//
+	// ## 症状（用户「生怕有不知道的大问题」时查出来的）
+	//
+	// 账号池面板 44 个号显示「没花过钱」（credits_yuan=null → 前端渲染满额 ¥40），
+	// 但台账里每个都花了近 ¥40（额度已用完）。面板顶部「剩余额度 ¥2014」
+	// 是**虚高**的，真实可用接近 ¥0。
+	//
+	// ## 根因
+	//
+	// `keyed(acctAgg, ...)` 的 acctAgg 只累加**窗口内**的桶。72 小时内没有调用的号
+	// 压根不在 ByAccount 里，下面那个 for 循环自然轮不到它 —— Life 永远填不上。
+	//
+	// 而 panel.go 的 rows 遍历的是 ByAccount：找不到 → CreditsYuan 保持 nil
+	// → 前端按「新号、满额」渲染。
+	//
+	// ## 修法
+	//
+	// **必须在构造 snap 之前**把全历史账号补进 acctAgg ——
+	// `keyed(acctAgg, ...)` 生成的是快照，之后再改 acctAgg 不会影响已生成的切片。
+	// （第一版写错了位置，测试 TestSnapshotIncludesAccountsOutsideWindow 立刻抓到。）
+	for uid := range acctLife {
+		if _, ok := acctAgg[uid]; !ok {
+			acctAgg[uid] = &aggAcc{}
+		}
+	}
+
 	snap := Snapshot{
 		Totals: total.finish(),
 		ByAccount: keyed(acctAgg, func(k string) (string, string) {
