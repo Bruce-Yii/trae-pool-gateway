@@ -82,8 +82,18 @@ document.addEventListener('click', e => {
   } else if (t.closest('#navScrim')) {
     navSet(false);
   }
+  // 「更多」菜单：点在菜单/触发按钮之外就收起（2026-12-11）。
+  // 触发按钮自己的 click 在 accBody 的监听里处理（它会先关全部再切换）。
+  if (!t.closest('.more-wrap')) {
+    document.querySelectorAll('.more-menu').forEach(m => { m.hidden = true; });
+  }
 });
-addEventListener('keydown', e => { if (e.key === 'Escape') navSet(false); });
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    navSet(false);
+    document.querySelectorAll('.more-menu').forEach(m => { m.hidden = true; });
+  }
+});
 
 /* ── 请求 ─────────────────────────────────────────────────────────── */
 async function api(path, opts = {}) {
@@ -551,6 +561,25 @@ function renderAccounts(list) {
     if (!a.paused) acts.push('<button class="xs" data-a="pause" data-u="' + esc(a.uid) + '" title="不上对话流量；签到/保活/领权益照常">暂停选号</button>');
     if (a.paused) acts.push('<button class="xs" data-a="unpause" data-u="' + esc(a.uid) + '">恢复选号</button>');
     acts.push('<button class="xs danger" data-a="remove" data-u="' + esc(a.uid) + '">移除</button>');
+    // 2026-12-11：操作列收进「更多」下拉。
+    //
+    // 原来一行最多 9 个按钮（签到/刷新/刷token/凭证/换指纹/解除冷却/启用或禁用/
+    // 暂停或恢复/移除），把表格撑到 1440px，而 1500px 视口下容器只有 1242px ——
+    // 右侧按钮必须横向滚动才看得见，等于常用操作被藏起来了。
+    //
+    // 分组原则：**每天会点的留在外面**（签到/刷新），其余进「更多」。
+    // 高频 = 签到、刷新余额；低频 = 刷token/凭证/换指纹/启停/移除。
+    const primary = ['checkin', 'balance'];
+    const more = [];
+    const shown = [];
+    acts.forEach(h => {
+      const m = h.match(/data-a="([^"]+)"/);
+      (m && primary.includes(m[1]) ? shown : more).push(h);
+    });
+    const moreHtml = more.length
+      ? '<div class="more-wrap"><button class="xs" data-a="more" data-u="' + esc(a.uid) +
+        '" title="更多操作">⋯</button><div class="more-menu" hidden>' + more.join('') + '</div></div>'
+      : '';
     return '<tr class="' + cls + '"><td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm">' + (a.realm === 'intl' ? '<span class="tag mute">国际</span> ' : '') + esc(accName(a)) + '</div><div class="id">' + esc(a.uid) + '</div></td>' +
       '<td>' + st.join(' ') + '</td>' +
@@ -562,7 +591,7 @@ function renderAccounts(list) {
       '<td class="num">' + (a.in_flight || 0) + '</td>' +
       usageCell(a.usage) +
       '<td class="num" style="color:var(--ink-3)">' + ago(a.last_success) + '</td>' +
-      '<td class="c-acts"><div class="acts">' + acts.join('') + '</div></td></tr>';
+      '<td class="c-acts"><div class="acts">' + shown.join('') + moreHtml + '</div></td></tr>';
   }).join('');
 }
 
@@ -2266,6 +2295,24 @@ function checkinMsg(rs, accounts) {
     const b = ev.target.closest('button[data-a]');
     if (!b) return;
     const u = b.dataset.u, a = b.dataset.a;
+
+    // 「更多」下拉（2026-12-11）：点按钮切换本行的菜单，点其它地方关闭。
+    // 用 closest('.more-wrap') 定位，避免多行同时展开。
+    if (a === 'more') {
+      const wrap = b.closest('.more-wrap');
+      const menu = wrap && wrap.querySelector('.more-menu');
+      if (!menu) return;
+      const willOpen = menu.hidden;
+      // 先关掉所有已展开的菜单（只允许一个开着）
+      document.querySelectorAll('.more-menu').forEach(m => { m.hidden = true; });
+      menu.hidden = !willOpen;
+      return;
+    }
+
+    // 点了菜单里的项 → 收起菜单
+    const openMenu = b.closest('.more-menu');
+    if (openMenu) openMenu.hidden = true;
+
     if (a === 'remove' && !confirm('移除账号将删除池状态与 auths/ 下的凭证文件，且不可恢复。确认移除？')) return;
     if (a === 'disable' && !confirm('禁用后该账号不再参与选号，且不再签到/保活（全下线）。确认禁用？')) return;
     if (a === 'pause' && !confirm('暂停选号后该账号不上对话流量，但签到/保活/领权益照常。确认暂停？')) return;

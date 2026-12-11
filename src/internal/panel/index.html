@@ -7,29 +7,32 @@
 <script src="theme.js"></script>
 <style>
 /* ── 设计令牌：明暗两套独立色板 ─────────────────────────────────────────
-   冷石墨基调（仪表盘语言，非营销页）：底色分层 + 单一靛蓝强调（仅交互），
-   语义色只给状态。等宽数字承载所有观测值，tabular-nums 对齐。 */
+   墨绿基调（2026-12-11 换皮）：设计 token 取自 bestruirui/octopus（MIT）
+   的 oklch 主题，转成 hex 后映射到本项目的变量名。底色分层 + 单一墨绿强调，
+   语义色仍只给状态。等宽数字承载所有观测值，tabular-nums 对齐。 */
 :root {
-  --bg: #0c0e14; --surface: #14171f; --surface-2: #1a1e28; --raise: #202531;
-  --line: #262c3a; --line-soft: #1e232e;
-  --ink: #e8ebf2; --ink-2: #a8b0c2; --ink-3: #6b7488;
-  --accent: #5b7cfa; --accent-ink: #ffffff; --accent-soft: rgba(91,124,250,.13);
-  --ok: #3ddc97; --ok-soft: rgba(61,220,151,.12);
-  --warn: #f5b544; --warn-soft: rgba(245,181,68,.12);
-  --bad: #f0655f; --bad-soft: rgba(240,101,95,.12);
-  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px -12px rgba(0,0,0,.5);
+  /* 底层：oklch(0.2809 0.0264 153.4) 等 —— octopus 暗色主题 */
+  --bg: #1f2d23; --surface: #2b362d; --surface-2: #313b33; --raise: #3b453c;
+  --line: #414b41; --line-soft: #37412f;
+  --ink: #e8e4dd; --ink-2: #b5b1a8; --ink-3: #9c988e;
+  --accent: #67b36a; --accent-ink: #101f13; --accent-soft: rgba(103,179,106,.15);
+  --ok: #73c07f; --ok-soft: rgba(115,192,127,.14);
+  --warn: #e0a84e; --warn-soft: rgba(224,168,78,.14);
+  --bad: #c25237; --bad-soft: rgba(194,82,55,.15);
+  --shadow: 0 1px 2px rgba(0,0,0,.35), 0 8px 24px -12px rgba(0,0,0,.45);
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
   --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 [data-theme="light"] {
-  --bg: #f4f5f8; --surface: #ffffff; --surface-2: #f8f9fb; --raise: #ffffff;
-  --line: #e2e5ec; --line-soft: #eceef3;
-  --ink: #14171f; --ink-2: #545c6e; --ink-3: #8b93a5;
-  --accent: #3d5fe0; --accent-ink: #ffffff; --accent-soft: rgba(61,95,224,.09);
-  --ok: #0f9d63; --ok-soft: rgba(15,157,99,.1);
-  --warn: #b47611; --warn-soft: rgba(180,118,17,.11);
-  --bad: #cf3b34; --bad-soft: rgba(207,59,52,.09);
-  --shadow: 0 1px 2px rgba(16,20,32,.06), 0 8px 24px -14px rgba(16,20,32,.14);
+  /* 亮色：oklch(0.9331 0.0081 98.9) 等 —— octopus 亮色主题（暖白 + 墨绿） */
+  --bg: #eae9e3; --surface: #fcfbfc; --surface-2: #f4f3ee; --raise: #ffffff;
+  --line: #dbd7cd; --line-soft: #e7e5da;
+  --ink: #413a2c; --ink-2: #6e685c; --ink-3: #8b867a;
+  --accent: #549957; --accent-ink: #f4faf4; --accent-soft: rgba(84,153,87,.11);
+  --ok: #3f8f4c; --ok-soft: rgba(63,143,76,.11);
+  --warn: #a9741a; --warn-soft: rgba(169,116,26,.12);
+  --bad: #b04a31; --bad-soft: rgba(176,74,49,.10);
+  --shadow: 0 1px 2px rgba(65,58,44,.06), 0 8px 24px -14px rgba(65,58,44,.14);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
@@ -43,7 +46,10 @@ body {
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
 /* ── 壳层：左侧导航 + 主区 ─────────────────────────────────────────── */
-.shell { display: grid; grid-template-columns: 208px 1fr; min-height: 100vh; }
+/* minmax(0,1fr) 而不是 1fr：grid 的 1fr 默认 min-width 是 auto，
+   内容（宽表格）会把轨道撑到内容宽度，导致整页横向溢出、右侧操作列被裁掉。
+   2026-12-11 换皮后实测到这个问题（1500px 视口下表格右侧按钮看不见）。 */
+.shell { display: grid; grid-template-columns: 208px minmax(0, 1fr); min-height: 100vh; }
 .nav {
   background: var(--surface); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh;
@@ -291,6 +297,24 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .rate-limit span { color: var(--ink-2); }
 .acts { display: flex; gap: 5px; justify-content: flex-end; white-space: nowrap; }
 .acts button { padding: 3.5px 8px; font-size: 12.5px; white-space: nowrap; flex: none; }
+
+/* 「更多」下拉（2026-12-11）：一行最多 9 个按钮会把表格撑到 1440px，
+   1500px 视口下容器只有 1242px，右侧操作必须横向滚动才看得见。
+   低频操作收进这里，常用（签到/刷新）留在外面。 */
+.more-wrap { position: relative; }
+.more-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 30;
+  display: flex; flex-direction: column; gap: 2px; min-width: 108px;
+  padding: 5px; border-radius: 9px;
+  background: var(--raise); border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.more-menu[hidden] { display: none; }
+.more-menu button {
+  text-align: left; justify-content: flex-start; width: 100%;
+  padding: 6px 9px; border-radius: 6px;
+}
+.more-menu button:hover { background: var(--surface-2); }
 
 .empty { padding: 40px 20px; text-align: center; color: var(--ink-3); }
 .empty .big { font-size: 14px; color: var(--ink-2); margin-bottom: 6px; }
