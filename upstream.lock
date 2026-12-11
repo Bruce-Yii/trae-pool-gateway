@@ -25,14 +25,14 @@
     "upstream.host_discovery"
   ],
   "guardSha256": "4b5acadbda08490d330d5324836d7558798118834c3a9b098ab08de5d1415330",
-  "policySha256": "08ad52dd1bc7b961ff55cd1686d849c60c3691b10bfee7a7bc388d219bce16f0",
-  "generatedAt": "2026-12-10T04:05:12Z",
+  "policySha256": "afd8412b0f06acb15c06438094951c25455e2e7fc3994f269902ee59b9ba967f",
+  "generatedAt": "2026-12-11T14:15:01Z",
   "sourceBuild": {
     "enabled": true,
     "baseTag": "v2026.11.25.1753",
     "builtSha256": "bc216ee2605da22f632ee4d1d070697964e806455e53ba7f31f8b7cad263c850",
     "patchScript": "scripts/build-patched.sh",
-    "patchScriptSha256": "8c549f8a9271eb1bc4e5ac939ba041bd48c1db38be54cf198ffd2a3244ef2a4d",
+    "patchScriptSha256": "2d926a930f0ec4edb00dff93309ce63199298ea757b51f9170e2d48711d6049e",
     "patches": [
       "internal/server/handler.go: R43a handler.go 引入 os（积分降级开关）",
       "internal/server/handler.go: R42a 额度用完自动切积分通道",
